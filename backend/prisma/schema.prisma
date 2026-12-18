@@ -1,0 +1,98 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String     @id @default(cuid())
+  name         String
+  email        String     @unique
+  passwordHash String
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  workflows    Workflow[]
+
+  @@index([createdAt])
+  @@map("users")
+}
+
+model Workflow {
+  id            String         @id @default(cuid())
+  name          String
+  description   String?
+  status        String         @default("draft")
+  triggerType   String
+  triggerConfig Json           @default("{}")
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  userId        String
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nodes         WorkflowNode[]
+  edges         WorkflowEdge[]
+  executions    Execution[]
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("workflows")
+}
+
+model WorkflowNode {
+  id         String         @id @default(cuid())
+  workflowId String
+  type       String
+  name       String
+  positionX  Float          @default(0)
+  positionY  Float          @default(0)
+  config     Json           @default("{}")
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+  workflow   Workflow       @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  sourceEdges WorkflowEdge[] @relation("WorkflowEdgeSource")
+  targetEdges WorkflowEdge[] @relation("WorkflowEdgeTarget")
+
+  @@index([workflowId])
+  @@index([type])
+  @@map("workflow_nodes")
+}
+
+model WorkflowEdge {
+  id            String       @id @default(cuid())
+  workflowId    String
+  sourceNodeId  String
+  targetNodeId  String
+  sourceHandle  String?
+  targetHandle  String?
+  createdAt     DateTime     @default(now())
+  workflow      Workflow     @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  sourceNode    WorkflowNode @relation("WorkflowEdgeSource", fields: [sourceNodeId], references: [id], onDelete: Cascade)
+  targetNode    WorkflowNode @relation("WorkflowEdgeTarget", fields: [targetNodeId], references: [id], onDelete: Cascade)
+
+  @@index([workflowId])
+  @@index([sourceNodeId])
+  @@index([targetNodeId])
+  @@map("workflow_edges")
+}
+
+model Execution {
+  id           String    @id @default(cuid())
+  workflowId   String
+  status       String
+  startedAt    DateTime  @default(now())
+  completedAt  DateTime?
+  errorMessage String?
+  createdAt    DateTime  @default(now())
+  workflow     Workflow  @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([workflowId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("executions")
+}
