@@ -30,6 +30,9 @@ model Workflow {
   status        String         @default("draft")
   triggerType   String
   triggerConfig Json           @default("{}")
+  webhookId     String?        @unique
+  webhookEnabled Boolean       @default(false)
+  webhookCreatedAt DateTime?
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
   userId        String
@@ -85,14 +88,33 @@ model Execution {
   id           String    @id @default(cuid())
   workflowId   String
   status       String
+  input        Json      @default("{}")
+  output       Json?
+  error        Json?
   startedAt    DateTime  @default(now())
   completedAt  DateTime?
   errorMessage String?
   createdAt    DateTime  @default(now())
   workflow     Workflow  @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  logs         ExecutionLog[]
 
   @@index([workflowId])
   @@index([status])
   @@index([createdAt])
   @@map("executions")
+}
+
+model ExecutionLog {
+  id          String    @id @default(cuid())
+  executionId String
+  nodeId      String?
+  level       String
+  message     String
+  metadata    Json?
+  createdAt   DateTime  @default(now())
+  execution   Execution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@index([executionId, createdAt])
+  @@index([nodeId])
+  @@map("execution_logs")
 }

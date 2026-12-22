@@ -6,6 +6,9 @@ const port = Number.parseInt(process.env.PORT || '5000', 10)
 const nodeEnvironment = process.env.NODE_ENV || 'development'
 const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173'
 const databaseUrl = process.env.DATABASE_URL
+const jwtSecret = process.env.JWT_SECRET
+const jwtExpiresIn = process.env.JWT_EXPIRES_IN || '1h'
+const publicApiUrl = process.env.PUBLIC_API_URL || null
 
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error('Invalid PORT configuration. PORT must be between 1 and 65535.')
@@ -28,9 +31,24 @@ if (
   throw new Error('DATABASE_URL must be a valid MySQL connection URL.')
 }
 
+if (!jwtSecret) {
+  throw new Error('JWT_SECRET is required.')
+}
+
+if (jwtSecret.length < 32) {
+  throw new Error('JWT_SECRET must be at least 32 characters.')
+}
+
+if (typeof jwtExpiresIn !== 'string' || !jwtExpiresIn.trim()) {
+  throw new Error('JWT_EXPIRES_IN must be a valid duration.')
+}
+
 export const env = Object.freeze({
   port,
   nodeEnvironment,
   clientUrl,
   databaseUrl,
+  jwtSecret,
+  jwtExpiresIn,
+  publicApiUrl,
 })

@@ -12,7 +12,7 @@ app.use(
     origin: env.clientUrl,
   }),
 )
-app.use(express.json())
+app.use(express.json({ limit: '64kb' }))
 
 app.use('/api', apiRoutes)
 
