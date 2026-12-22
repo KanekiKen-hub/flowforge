@@ -192,6 +192,14 @@ export function buildRequestOptions(config, context) {
 
 function requestOnce(options, pinnedAddress, redirectCount = 0) {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(createHttpError(499, 'HTTP Request was cancelled.'))
+      return
+    }
+    if (options.signal?.aborted) {
+      reject(createHttpError(499, 'HTTP Request was cancelled.'))
+      return
+    }
     const transport = options.url.protocol === 'https:' ? https : http
     const request = transport.request({
       protocol: options.url.protocol,
@@ -207,6 +215,8 @@ function requestOnce(options, pinnedAddress, redirectCount = 0) {
         pinnedAddress.includes(':') ? 6 : 4),
       servername: options.url.hostname,
       rejectUnauthorized: true,
+      signal: options.signal,
+      signal: options.signal,
     }, (response) => {
       const chunks = []
       let size = 0
@@ -270,52 +280,146 @@ export async function executeHttpRequest(config, context = {}, dependencies = {}
     dependencies.validateResolvedHost || validateResolvedHost
   const sendRequest =
     dependencies.requestOnce || requestOnce
+  const signal = dependencies.signal
+  const retryConfig = {
+    maxAttempts: Number.isInteger(config.retries?.maxAttempts)
+      ? Math.min(Math.max(config.retries.maxAttempts, 1), 5)
+      : 1,
+    initialDelayMs: Number.isFinite(config.retries?.initialDelayMs)
+      ? Math.min(Math.max(config.retries.initialDelayMs, 0), 30_000)
+      : 1000,
+    maxDelayMs: Number.isFinite(config.retries?.maxDelayMs)
+      ? Math.min(Math.max(config.retries.maxDelayMs, 0), 60_000)
+      : 10_000,
+    multiplier: Number.isFinite(config.retries?.multiplier)
+      ? Math.min(Math.max(config.retries.multiplier, 1), 10)
+      : 2,
+    retryableStatuses: new Set(
+      Array.isArray(config.retries?.retryableStatuses)
+        ? config.retries.retryableStatuses.map(Number).filter((value) =>
+          Number.isInteger(value) && value >= 400 && value <= 599,
+        )
+        : [429, 502, 503, 504],
+    ),
+  }
 
-  while (redirectCount <= 5) {
-    validateHttpUrl(currentUrl)
-    const pinnedAddress = await resolveHost(currentUrl)
-    let response
+  const attempts = []
+  let attempt = 1
+  let delayMs = retryConfig.initialDelayMs
+
+  while (attempt <= retryConfig.maxAttempts) {
+    if (signal?.aborted) {
+      throw createHttpError(499, 'HTTP Request was cancelled.')
+    }
+    currentUrl = options.url
+    redirectCount = 0
+
     try {
-      response = await sendRequest(
-        { ...options, url: currentUrl },
-        pinnedAddress,
-        redirectCount,
-      )
+      while (redirectCount <= 5) {
+        validateHttpUrl(currentUrl)
+        const pinnedAddress = await resolveHost(currentUrl)
+        let response
+        try {
+          response = await sendRequest(
+            { ...options, url: currentUrl, signal },
+            pinnedAddress,
+            redirectCount,
+          )
+        } catch (error) {
+          if (error?.statusCode) throw error
+          if (error?.code === 'ECONNRESET') {
+            throw createHttpError(502, 'HTTP Request network error.')
+          }
+          if (error?.code === 'ENOTFOUND' || error?.code === 'EAI_AGAIN') {
+            throw createHttpError(502, 'HTTP Request hostname could not be resolved.')
+          }
+          throw createHttpError(502, 'HTTP Request network error.')
+        }
+
+        if ([301, 302, 303, 307, 308].includes(response.status)) {
+          const location = response.headers.location
+          if (!location) break
+          redirectCount += 1
+          if (redirectCount > 5) {
+            throw createHttpError(502, 'HTTP Request exceeded redirect limit.')
+          }
+          currentUrl = new URL(location, currentUrl)
+          continue
+        }
+
+        if (typeof response.bytes === 'number' &&
+          response.bytes > MAX_RESPONSE_BYTES) {
+          throw createHttpError(413, 'HTTP response exceeded the size limit.')
+        }
+
+        const parsed = await parseResponse(response)
+        attempts.push({
+          attempt,
+          status: parsed.status,
+          outcome: parsed.status >= 200 && parsed.status < 300
+            ? 'SUCCESS'
+            : 'FAILED',
+        })
+
+        if (parsed.status >= 200 && parsed.status < 300) {
+          return { ...parsed, attempts }
+        }
+
+        if (retryConfig.retryableStatuses.has(parsed.status) &&
+          attempt < retryConfig.maxAttempts) {
+          await waitForRetry(delayMs, signal)
+          delayMs = Math.min(
+            delayMs * retryConfig.multiplier,
+            retryConfig.maxDelayMs,
+          )
+          attempt += 1
+          break
+        }
+
+        throw createHttpError(
+          502,
+          `HTTP Request returned ${parsed.status}${parsed.statusText ? ` ${parsed.statusText}` : ''}.`,
+        )
+      }
     } catch (error) {
-      if (error?.statusCode) throw error
-      if (error?.code === 'ECONNRESET') {
-        throw createHttpError(502, 'HTTP Request network error.')
+      if (error?.statusCode === 499) throw error
+      if (attempt >= retryConfig.maxAttempts) throw error
+      if (error?.statusCode === 400 ||
+        error?.statusCode === 413 ||
+        (error?.statusCode === 502 && /returned/.test(error.message))) {
+        throw error
       }
-      if (error?.code === 'ENOTFOUND' || error?.code === 'EAI_AGAIN') {
-        throw createHttpError(502, 'HTTP Request hostname could not be resolved.')
-      }
-      throw createHttpError(502, 'HTTP Request network error.')
-    }
 
-    if ([301, 302, 303, 307, 308].includes(response.status)) {
-      const location = response.headers.location
-      if (!location) break
-      redirectCount += 1
-      if (redirectCount > 5) {
-        throw createHttpError(502, 'HTTP Request exceeded redirect limit.')
-      }
-      currentUrl = new URL(location, currentUrl)
-      continue
-    }
-
-    if (typeof response.bytes === 'number' &&
-      response.bytes > MAX_RESPONSE_BYTES) {
-      throw createHttpError(413, 'HTTP response exceeded the size limit.')
-    }
-
-    const parsed = await parseResponse(response)
-    if (parsed.status < 200 || parsed.status >= 300) {
-      throw createHttpError(
-        502,
-        `HTTP Request returned ${parsed.status}${parsed.statusText ? ` ${parsed.statusText}` : ''}.`,
+      attempts.push({
+        attempt,
+        status: null,
+        outcome: 'FAILED',
+        error: error?.message,
+      })
+      await waitForRetry(delayMs, signal)
+      delayMs = Math.min(
+        delayMs * retryConfig.multiplier,
+        retryConfig.maxDelayMs,
       )
+      attempt += 1
     }
-    return parsed
-}
+  }
+
   throw createHttpError(502, 'HTTP Request failed.')
+}
+
+function waitForRetry(delayMs, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createHttpError(499, 'HTTP Request was cancelled.'))
+      return
+    }
+    const timer = setTimeout(resolve, delayMs)
+    if (signal) {
+      signal.addEventListener('abort', () => {
+        clearTimeout(timer)
+        reject(createHttpError(499, 'HTTP Request was cancelled.'))
+      }, { once: true })
+    }
+  })
 }

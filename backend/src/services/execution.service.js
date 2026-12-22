@@ -4,6 +4,11 @@ import { ExecutionStatus } from '../execution/executionStatus.js'
 import { createExecutionLogger } from '../execution/executionLogger.js'
 import { validateTriggerInput } from '../execution/triggerHandler.js'
 import { executeNode } from '../execution/nodeExecutor.js'
+import {
+  registerExecutionController,
+  unregisterExecutionController,
+  cancelActiveExecution,
+} from '../execution/executionController.js'
 
 function validateGraph(nodes, edges) {
   if (nodes.length === 0) {
@@ -81,7 +86,12 @@ function serializeExecution(execution, includeDetails = false) {
   }
 }
 
-export async function executeWorkflow(userId, workflowId, input = {}) {
+export async function executeWorkflow(
+  userId,
+  workflowId,
+  input = {},
+  idempotencyKey,
+) {
   if (input !== undefined && input !== null &&
     (typeof input !== 'object' || Array.isArray(input))) {
     throw createHttpError(400, 'Trigger input must be a JSON object.')
@@ -101,6 +111,43 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
     throw createHttpError(409, 'Only active workflows can be executed.')
   }
 
+  if (idempotencyKey !== undefined &&
+    (typeof idempotencyKey !== 'string' ||
+      idempotencyKey.trim().length < 8 ||
+      idempotencyKey.trim().length > 128)) {
+    throw createHttpError(400, 'Idempotency key must be between 8 and 128 characters.')
+  }
+
+  const normalizedKey = idempotencyKey?.trim()
+  if (normalizedKey) {
+    await prisma.executionIdempotency.deleteMany({
+      where: { expiresAt: { lt: new Date() } },
+    })
+    const existing = await prisma.executionIdempotency.findUnique({
+      where: {
+        userId_workflowId_key: {
+          userId,
+          workflowId,
+          key: normalizedKey,
+        },
+      },
+      include: { execution: true },
+    })
+    if (existing && existing.expiresAt >= new Date()) {
+      return {
+        execution: serializeExecution(existing.execution, true),
+        result: {
+          status: existing.execution.status,
+          output: existing.execution.output ?? null,
+          nodeResults: {},
+          nodes: [],
+          logs: [],
+          reused: true,
+        },
+      }
+    }
+  }
+
   const execution = await prisma.execution.create({
     data: {
       workflowId: workflow.id,
@@ -109,7 +156,23 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
     },
   })
 
+  if (normalizedKey) {
+    await prisma.executionIdempotency.create({
+      data: {
+        userId,
+        workflowId,
+        key: normalizedKey,
+        executionId: execution.id,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      },
+    })
+  }
+
   const logger = createExecutionLogger(prisma, execution.id)
+  const controller = registerExecutionController(execution.id)
+  const overallDeadline = Date.now() + (workflow.triggerConfig?.executionTimeoutMs
+    ? Math.min(Math.max(Number(workflow.triggerConfig.executionTimeoutMs), 1000), 300000)
+    : 300000)
   await logger.log('Execution created')
   let failedNodeId = null
 
@@ -134,6 +197,16 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
     const resultNodes = []
 
     while (currentNodeId) {
+      if (controller.signal.aborted) {
+        throw Object.assign(new Error('Execution was cancelled.'), {
+          statusCode: 499,
+        })
+      }
+      if (Date.now() >= overallDeadline) {
+        throw Object.assign(new Error('Execution timed out.'), {
+          statusCode: 504,
+        })
+      }
       if (visited.has(currentNodeId)) {
         throw createHttpError(400, 'Workflow execution encountered a cycle.')
       }
@@ -141,12 +214,45 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
 
       const node = graph.nodeById.get(currentNodeId)
       failedNodeId = node.id
+      const nodeStartedAt = new Date()
+      await prisma.executionNode.upsert({
+        where: {
+          executionId_nodeId: {
+            executionId: execution.id,
+            nodeId: node.id,
+          },
+        },
+        create: {
+          executionId: execution.id,
+          nodeId: node.id,
+          nodeType: node.type,
+          status: 'RUNNING',
+          startedAt: nodeStartedAt,
+        },
+        update: {
+          nodeType: node.type,
+          status: 'RUNNING',
+          startedAt: nodeStartedAt,
+          completedAt: null,
+          durationMs: null,
+          error: null,
+        },
+      })
       await logger.log(`Node ${node.id} started`, {
         level: 'INFO',
         nodeId: node.id,
         metadata: { nodeType: node.type },
       })
-      const nodeResult = await executeNode(node, currentOutput, executionContext)
+      const nodeResult = await executeNode(
+        node,
+        currentOutput,
+        executionContext,
+        {
+          httpRequestExecutor: {
+            signal: controller.signal,
+          },
+        },
+      )
       nodeResults[node.id] = nodeResult.output
       executionContext.nodes[node.id] = nodeResult.output
       resultNodes.push({
@@ -160,6 +266,20 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
         metadata: {
           nodeType: node.type,
           branch: nodeResult.branch,
+        },
+      })
+      const nodeCompletedAt = new Date()
+      await prisma.executionNode.update({
+        where: {
+          executionId_nodeId: {
+            executionId: execution.id,
+            nodeId: node.id,
+          },
+        },
+        data: {
+          status: 'SUCCESS',
+          completedAt: nodeCompletedAt,
+          durationMs: nodeCompletedAt.getTime() - nodeStartedAt.getTime(),
         },
       })
       failedNodeId = null
@@ -200,6 +320,7 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
         error: null,
       },
     })
+    unregisterExecutionController(execution.id)
 
     return {
       execution: serializeExecution(completed, true),
@@ -216,25 +337,67 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
       error instanceof Error
         ? error.message.slice(0, 191)
         : 'Workflow execution failed.'
+    const cancelled = error?.statusCode === 499 ||
+      controller.signal.aborted
+    const timedOut = error?.statusCode === 504
+    const finalStatus = cancelled
+      ? ExecutionStatus.CANCELLED
+      : timedOut
+        ? ExecutionStatus.FAILED
+        : ExecutionStatus.FAILED
+    const finalError = timedOut
+      ? { message: 'Execution timed out.' }
+      : cancelled
+        ? { message: 'Execution was cancelled.' }
+        : { message }
     await logger.log('Execution failed', {
-      level: 'ERROR',
+      level: cancelled ? 'WARN' : 'ERROR',
       nodeId: failedNodeId,
-      metadata: { status: ExecutionStatus.FAILED },
+      metadata: { status: finalStatus },
     })
+    if (failedNodeId) {
+      const node = await prisma.executionNode.findUnique({
+        where: {
+          executionId_nodeId: {
+            executionId: execution.id,
+            nodeId: failedNodeId,
+          },
+        },
+      })
+      if (node) {
+        const completedAt = new Date()
+        await prisma.executionNode.update({
+          where: { id: node.id },
+          data: {
+            status: cancelled
+              ? 'CANCELLED'
+              : timedOut
+                ? 'FAILED'
+                : 'FAILED',
+            completedAt,
+            durationMs: node.startedAt
+              ? completedAt.getTime() - node.startedAt.getTime()
+              : null,
+            error: finalError,
+          },
+        })
+      }
+    }
     const failed = await prisma.execution.update({
       where: { id: execution.id },
       data: {
-        status: ExecutionStatus.FAILED,
+        status: finalStatus,
         completedAt: new Date(),
-        errorMessage: message,
+        errorMessage: finalError.message,
         output: null,
-        error: { message },
+        error: finalError,
       },
     })
+    unregisterExecutionController(execution.id)
     return {
       execution: serializeExecution(failed, true),
       result: {
-        status: ExecutionStatus.FAILED,
+        status: finalStatus,
         output: null,
         nodeResults: {},
         nodes: [],
@@ -243,6 +406,52 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
       },
     }
   }
+}
+
+export async function cancelExecution(userId, executionId) {
+  const execution = await prisma.execution.findFirst({
+    where: {
+      id: executionId,
+      workflow: { userId },
+    },
+  })
+  if (!execution) {
+    throw createHttpError(404, 'Execution not found.')
+  }
+  if (!['PENDING', 'RUNNING'].includes(execution.status)) {
+    throw createHttpError(409, 'Only active executions can be cancelled.')
+  }
+
+  const cancelled = cancelActiveExecution(execution.id)
+  const completedAt = new Date()
+  const updated = await prisma.execution.update({
+    where: { id: execution.id },
+    data: {
+      status: ExecutionStatus.CANCELLED,
+      completedAt,
+      errorMessage: 'Execution was cancelled.',
+      error: { message: 'Execution was cancelled.' },
+    },
+  })
+  await prisma.executionNode.updateMany({
+    where: {
+      executionId: execution.id,
+      status: { in: ['PENDING', 'RUNNING'] },
+    },
+    data: {
+      status: 'CANCELLED',
+      completedAt,
+    },
+  })
+  await prisma.executionLog.create({
+    data: {
+      executionId: execution.id,
+      level: 'WARN',
+      message: 'Execution cancellation requested.',
+      metadata: { status: ExecutionStatus.CANCELLED },
+    },
+  })
+  return serializeExecution(updated, true)
 }
 
 export async function listExecutions(userId, query = {}) {
@@ -292,6 +501,9 @@ export async function getExecution(userId, executionId) {
       logs: {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       },
+      nodes: {
+        orderBy: [{ startedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      },
     },
   })
   if (!execution) {
@@ -307,6 +519,16 @@ export async function getExecution(userId, executionId) {
       message: log.message,
       metadata: log.metadata,
       createdAt: log.createdAt,
+    })),
+    nodes: execution.nodes.map((node) => ({
+      id: node.id,
+      nodeId: node.nodeId,
+      nodeType: node.nodeType,
+      status: node.status,
+      startedAt: node.startedAt,
+      completedAt: node.completedAt,
+      durationMs: node.durationMs,
+      error: node.error,
     })),
   }
 }

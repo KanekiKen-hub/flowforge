@@ -1,4 +1,5 @@
 import {
+  cancelExecution,
   executeWorkflow,
   getExecution,
   listExecutions,
@@ -10,6 +11,7 @@ export async function execute(request, response, next) {
       request.user.id,
       request.params.id,
       request.body?.input,
+      request.headers['idempotency-key'],
     )
     const statusCode =
       result.execution.status === 'FAILED' ? 422 : 200
@@ -38,6 +40,21 @@ export async function getOne(request, response, next) {
       request.params.id,
     )
     response.status(200).json({ success: true, data: { execution } })
+  } catch (error) {
+    next(error)
+  }
+}
+
+export async function cancel(request, response, next) {
+  try {
+    const execution = await cancelExecution(
+      request.user.id,
+      request.params.id,
+    )
+    response.status(200).json({
+      success: true,
+      data: { execution },
+    })
   } catch (error) {
     next(error)
   }

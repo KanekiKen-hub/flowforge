@@ -24,6 +24,8 @@ function ExecutionDetail() {
   const [execution, setExecution] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState('')
 
   useEffect(() => {
     let active = true
@@ -80,6 +82,29 @@ function ExecutionDetail() {
     execution.error ||
     (execution.errorMessage ? { message: execution.errorMessage } : null)
 
+  async function cancelExecution() {
+    if (!window.confirm('Cancel this execution?')) return
+    setCancelling(true)
+    setCancelError('')
+    try {
+      const payload = await apiRequest(
+        `/executions/${encodeURIComponent(execution.id)}/cancel`,
+        { method: 'POST' },
+      )
+      setExecution((current) => ({
+        ...current,
+        status: payload.data.execution.status,
+        completedAt: payload.data.execution.completedAt,
+        error: payload.data.execution.error,
+        errorMessage: payload.data.execution.errorMessage,
+      }))
+    } catch (requestError) {
+      setCancelError(requestError.message || 'Unable to cancel this execution.')
+    } finally {
+      setCancelling(false)
+    }
+  }
+
   return (
     <main className="execution-detail-page">
       <header className="execution-detail-header">
@@ -91,7 +116,20 @@ function ExecutionDetail() {
           <h1>{execution.workflow?.name || 'Workflow execution'}</h1>
         </div>
         <ExecutionStatusBadge status={execution.status} />
+        {['PENDING', 'RUNNING'].includes(execution.status) && (
+          <button
+            type="button"
+            className="execution-cancel-button"
+            onClick={cancelExecution}
+            disabled={cancelling}
+          >
+            {cancelling ? 'Cancelling…' : 'Cancel execution'}
+          </button>
+        )}
       </header>
+      {cancelError && (
+        <p className="execution-cancel-error" role="alert">{cancelError}</p>
+      )}
 
       <section className="execution-overview" aria-label="Execution overview">
         <div>
@@ -135,6 +173,36 @@ function ExecutionDetail() {
         <section className="execution-error-panel" role="alert">
           <h2>Failure details</h2>
           <JsonViewer value={errorDetails} />
+        </section>
+      )}
+
+      {Array.isArray(execution.nodes) && execution.nodes.length > 0 && (
+        <section className="execution-panel execution-node-panel">
+          <h2>Node timeline</h2>
+          <ol className="execution-node-list">
+            {execution.nodes.map((node) => (
+              <li key={node.id}>
+                <div>
+                  <strong>{node.nodeId}</strong>
+                  <span>{node.nodeType}</span>
+                </div>
+                <ExecutionStatusBadge status={node.status} />
+                <div>
+                  <span>
+                    {node.startedAt
+                      ? new Date(node.startedAt).toLocaleString()
+                      : 'Not started'}
+                  </span>
+                  {node.durationMs !== null && (
+                    <span>{node.durationMs} ms</span>
+                  )}
+                </div>
+                {node.error && (
+                  <p>{node.error.message || 'Node failed.'}</p>
+                )}
+              </li>
+            ))}
+          </ol>
         </section>
       )}
 

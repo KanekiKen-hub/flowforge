@@ -97,6 +97,8 @@ model Execution {
   createdAt    DateTime  @default(now())
   workflow     Workflow  @relation(fields: [workflowId], references: [id], onDelete: Cascade)
   logs         ExecutionLog[]
+  nodes        ExecutionNode[]
+  idempotencies ExecutionIdempotency[]
 
   @@index([workflowId])
   @@index([status])
@@ -117,4 +119,38 @@ model ExecutionLog {
   @@index([executionId, createdAt])
   @@index([nodeId])
   @@map("execution_logs")
+}
+
+model ExecutionNode {
+  id          String    @id @default(cuid())
+  executionId String
+  nodeId      String
+  nodeType    String
+  status      String
+  startedAt   DateTime?
+  completedAt DateTime?
+  durationMs  Int?
+  error       Json?
+  createdAt   DateTime  @default(now())
+  execution   Execution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@unique([executionId, nodeId])
+  @@index([executionId, status])
+  @@index([nodeId])
+  @@map("execution_nodes")
+}
+
+model ExecutionIdempotency {
+  id          String    @id @default(cuid())
+  userId      String
+  workflowId  String
+  key         String
+  executionId String
+  expiresAt   DateTime
+  createdAt   DateTime  @default(now())
+  execution   Execution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workflowId, key])
+  @@index([expiresAt])
+  @@map("execution_idempotency")
 }
