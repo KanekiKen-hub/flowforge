@@ -62,19 +62,34 @@ function validateGraph(nodes, edges) {
   return { trigger: triggerNodes[0], nodeById, adjacency }
 }
 
-function serializeExecution(execution) {
-  return {
+function serializeExecution(execution, includeDetails = false) {
+  const summary = {
     id: execution.id,
     workflowId: execution.workflowId,
     status: execution.status,
+    errorMessage: execution.errorMessage,
     startedAt: execution.startedAt,
     completedAt: execution.completedAt,
-    errorMessage: execution.errorMessage,
     createdAt: execution.createdAt,
+  }
+  if (!includeDetails) return summary
+  return {
+    ...summary,
+    input: execution.input ?? {},
+    output: execution.output ?? null,
+    error: execution.error ?? null,
   }
 }
 
 export async function executeWorkflow(userId, workflowId, input = {}) {
+  if (input !== undefined && input !== null &&
+    (typeof input !== 'object' || Array.isArray(input))) {
+    throw createHttpError(400, 'Trigger input must be a JSON object.')
+  }
+  const executionInput =
+    input !== null && typeof input === 'object' && !Array.isArray(input)
+      ? input
+      : {}
   const workflow = await prisma.workflow.findFirst({
     where: { id: workflowId, userId },
     include: { nodes: true, edges: true },
@@ -90,11 +105,13 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
     data: {
       workflowId: workflow.id,
       status: ExecutionStatus.PENDING,
+      input: executionInput,
     },
   })
 
-  const logger = createExecutionLogger(execution.id)
-  logger.log('Execution created')
+  const logger = createExecutionLogger(prisma, execution.id)
+  await logger.log('Execution created')
+  let failedNodeId = null
 
   try {
     const graph = validateGraph(workflow.nodes, workflow.edges)
@@ -104,10 +121,14 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
       where: { id: execution.id },
       data: { status: ExecutionStatus.RUNNING },
     })
-    logger.log('Execution started')
+    await logger.log('Execution started')
 
     const nodeResults = {}
     let currentOutput = triggerInput
+    const executionContext = {
+      trigger: triggerInput,
+      nodes: {},
+    }
     let currentNodeId = graph.trigger.id
     const visited = new Set()
     const resultNodes = []
@@ -119,14 +140,29 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
       visited.add(currentNodeId)
 
       const node = graph.nodeById.get(currentNodeId)
-      const nodeResult = executeNode(node, currentOutput)
+      failedNodeId = node.id
+      await logger.log(`Node ${node.id} started`, {
+        level: 'INFO',
+        nodeId: node.id,
+        metadata: { nodeType: node.type },
+      })
+      const nodeResult = await executeNode(node, currentOutput, executionContext)
       nodeResults[node.id] = nodeResult.output
+      executionContext.nodes[node.id] = nodeResult.output
       resultNodes.push({
         id: node.id,
         type: node.type,
         status: 'SUCCESS',
       })
-      logger.log(`Node ${node.id} completed`)
+      await logger.log(`Node ${node.id} completed`, {
+        level: 'INFO',
+        nodeId: node.id,
+        metadata: {
+          nodeType: node.type,
+          branch: nodeResult.branch,
+        },
+      })
+      failedNodeId = null
 
       const outgoing = graph.adjacency.get(currentNodeId) ?? []
       if (outgoing.length === 0) break
@@ -150,17 +186,23 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
       currentNodeId = selectedEdges[0].targetNodeId
     }
 
+    await logger.log('Execution completed', {
+      level: 'INFO',
+      metadata: { status: ExecutionStatus.SUCCESS },
+    })
     const completed = await prisma.execution.update({
       where: { id: execution.id },
       data: {
         status: ExecutionStatus.SUCCESS,
         completedAt: new Date(),
         errorMessage: null,
+        output: currentOutput,
+        error: null,
       },
     })
 
     return {
-      execution: serializeExecution(completed),
+      execution: serializeExecution(completed, true),
       result: {
         status: ExecutionStatus.SUCCESS,
         output: currentOutput,
@@ -174,16 +216,23 @@ export async function executeWorkflow(userId, workflowId, input = {}) {
       error instanceof Error
         ? error.message.slice(0, 191)
         : 'Workflow execution failed.'
+    await logger.log('Execution failed', {
+      level: 'ERROR',
+      nodeId: failedNodeId,
+      metadata: { status: ExecutionStatus.FAILED },
+    })
     const failed = await prisma.execution.update({
       where: { id: execution.id },
       data: {
         status: ExecutionStatus.FAILED,
         completedAt: new Date(),
         errorMessage: message,
+        output: null,
+        error: { message },
       },
     })
     return {
-      execution: serializeExecution(failed),
+      execution: serializeExecution(failed, true),
       result: {
         status: ExecutionStatus.FAILED,
         output: null,
@@ -238,13 +287,26 @@ export async function getExecution(userId, executionId) {
       id: executionId,
       workflow: { userId },
     },
-    include: { workflow: { select: { id: true, name: true } } },
+    include: {
+      workflow: { select: { id: true, name: true } },
+      logs: {
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      },
+    },
   })
   if (!execution) {
     throw createHttpError(404, 'Execution not found.')
   }
   return {
-    ...serializeExecution(execution),
+    ...serializeExecution(execution, true),
     workflow: execution.workflow,
+    logs: execution.logs.map((log) => ({
+      id: log.id,
+      nodeId: log.nodeId,
+      level: log.level,
+      message: log.message,
+      metadata: log.metadata,
+      createdAt: log.createdAt,
+    })),
   }
 }

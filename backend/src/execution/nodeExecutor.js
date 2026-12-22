@@ -1,7 +1,8 @@
 import { createHttpError } from '../utils/httpError.js'
 import { evaluateCondition } from './conditionEvaluator.js'
+import { executeHttpRequest } from './httpRequestExecutor.js'
 
-export function executeNode(node, input) {
+export async function executeNode(node, input, context = {}, dependencies = {}) {
   if (node.type === 'trigger') {
     return { output: input, branch: null }
   }
@@ -22,6 +23,16 @@ export function executeNode(node, input) {
         : {}
     const actionType =
       typeof config.actionType === 'string' ? config.actionType : 'unknown'
+    if (actionType === 'http-request') {
+      return {
+        output: await executeHttpRequest(
+          config,
+          context,
+          dependencies.httpRequestExecutor || undefined,
+        ),
+        branch: null,
+      }
+    }
     throw createHttpError(
       422,
       `Unsupported action node: ${actionType}. No external integration is configured.`,

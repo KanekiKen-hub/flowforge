@@ -213,6 +213,128 @@ function NodeConfigPanel({ node, workflowId, onChange, onDelete }) {
 
 function renderActionConfiguration(data, updateConfiguration) {
   const configuration = data.configuration || {}
+  if (data.actionType === 'http-request') {
+    const headers = Array.isArray(configuration.headers)
+      ? configuration.headers
+      : []
+    const queryParams = Array.isArray(configuration.queryParams)
+      ? configuration.queryParams
+      : []
+
+    function updateKeyValues(field, index, key, value) {
+      const current = field === 'headers' ? headers : queryParams
+      const updated = current.map((item, itemIndex) =>
+        itemIndex === index ? { key, value } : item,
+      )
+      updateConfiguration(field, updated)
+    }
+
+    function addKeyValue(field) {
+      const current = field === 'headers' ? headers : queryParams
+      updateConfiguration(field, [...current, { key: '', value: '' }])
+    }
+
+    function removeKeyValue(field, index) {
+      const current = field === 'headers' ? headers : queryParams
+      updateConfiguration(
+        field,
+        current.filter((_item, itemIndex) => itemIndex !== index),
+      )
+    }
+
+    function renderKeyValues(field, title) {
+      const current = field === 'headers' ? headers : queryParams
+      return (
+        <div className="workflow-http-key-values">
+          <div className="workflow-http-section-title">{title}</div>
+          {current.map((item, index) => (
+            <div className="workflow-http-row" key={`${field}-${index}`}>
+              <input
+                aria-label={`${title} key ${index + 1}`}
+                value={item.key || ''}
+                onChange={(event) =>
+                  updateKeyValues(field, index, event.target.value, item.value || '')
+                }
+              />
+              <input
+                aria-label={`${title} value ${index + 1}`}
+                value={item.value || ''}
+                onChange={(event) =>
+                  updateKeyValues(field, index, item.key || '', event.target.value)
+                }
+              />
+              <button
+                type="button"
+                onClick={() => removeKeyValue(field, index)}
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+          <button type="button" onClick={() => addKeyValue(field)}>
+            Add {title}
+          </button>
+        </div>
+      )
+    }
+
+    return (
+      <div className="workflow-http-config">
+        <label className="workflow-editor-field">
+          <span>HTTP method</span>
+          <select
+            onChange={(event) => updateConfiguration('method', event.target.value)}
+            value={configuration.method || 'POST'}
+          >
+            {['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((method) => (
+              <option key={method} value={method}>{method}</option>
+            ))}
+          </select>
+        </label>
+        <label className="workflow-editor-field">
+          <span>Request URL</span>
+          <input
+            type="url"
+            value={configuration.url || configuration.endpoint || ''}
+            onChange={(event) => updateConfiguration('url', event.target.value)}
+            placeholder="https://api.example.com/v1/orders"
+          />
+        </label>
+        {renderKeyValues('headers', 'Header')}
+        {renderKeyValues('queryParams', 'Query parameter')}
+        <label className="workflow-editor-field">
+          <span>JSON request body</span>
+          <textarea
+            value={
+              typeof configuration.body === 'string'
+                ? configuration.body
+                : JSON.stringify(configuration.body ?? {}, null, 2)
+            }
+            onChange={(event) => updateConfiguration('body', event.target.value)}
+            rows={6}
+          />
+        </label>
+        <label className="workflow-editor-field">
+          <span>Timeout (milliseconds)</span>
+          <input
+            type="number"
+            min="100"
+            max="30000"
+            value={configuration.timeout ?? 10000}
+            onChange={(event) =>
+              updateConfiguration('timeout', Number(event.target.value))
+            }
+          />
+        </label>
+        <div className="workflow-http-help">
+          Dynamic values: <code>{'{{trigger.orderId}}'}</code>,{' '}
+          <code>{'{{trigger.customer}}'}</code>, or{' '}
+          <code>{'{{nodeId.body.status}}'}</code>
+        </div>
+      </div>
+    )
+  }
+
   const fields = {
     'send-email': [
       ['recipient', 'Recipient', 'email'],

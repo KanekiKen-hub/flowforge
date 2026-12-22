@@ -632,3 +632,60 @@
 .workflow-webhook-toggle {
   min-height: 34px;
 }
+.workflow-http-config,
+.workflow-http-key-values {
+  display: grid;
+  gap: 8px;
+}
+
+.workflow-http-section-title {
+  color: #404858;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.workflow-http-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.workflow-http-row input,
+.workflow-http-config textarea {
+  width: 100%;
+  border: 1px solid #dfe2eb;
+  border-radius: 6px;
+  color: #404858;
+  background: #fff;
+  font: inherit;
+  font-size: 11px;
+}
+
+.workflow-http-row input {
+  height: 34px;
+  padding: 0 8px;
+}
+
+.workflow-http-config textarea {
+  min-height: 120px;
+  padding: 8px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.workflow-http-row button,
+.workflow-http-key-values > button {
+  border: 1px solid #dfe2eb;
+  border-radius: 6px;
+  color: #5d50d7;
+  background: #fff;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.workflow-http-help {
+  color: #737d8e;
+  font-size: 10px;
+  line-height: 1.5;
+}
