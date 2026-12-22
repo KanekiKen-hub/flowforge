@@ -5,6 +5,9 @@ function getNestedValue(source, path) {
   const segments = path.split('.')
   let value = source
   for (const segment of segments) {
+    if (['__proto__', 'constructor', 'prototype'].includes(segment)) {
+      return undefined
+    }
     if (value === null || value === undefined ||
       (typeof value !== 'object' && typeof value !== 'function')) {
       return undefined

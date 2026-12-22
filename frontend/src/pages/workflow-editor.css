@@ -689,3 +689,47 @@
   font-size: 10px;
   line-height: 1.5;
 }
+
+.workflow-transform-config {
+  display: grid;
+  gap: 8px;
+}
+
+.workflow-transform-empty {
+  margin: 0;
+  color: #737d8e;
+  font-size: 11px;
+}
+
+.workflow-transform-step {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #e4e6ef;
+  border-radius: 8px;
+  background: #fafbfe;
+}
+
+.workflow-transform-step-header,
+.workflow-transform-step-header div {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.workflow-transform-step-header {
+  justify-content: space-between;
+  color: #404858;
+  font-size: 11px;
+}
+
+.workflow-transform-step-header button,
+.workflow-transform-config > button {
+  border: 1px solid #dfe2eb;
+  border-radius: 6px;
+  color: #5d50d7;
+  background: #fff;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}

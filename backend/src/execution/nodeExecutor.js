@@ -1,6 +1,7 @@
 import { createHttpError } from '../utils/httpError.js'
 import { evaluateCondition } from './conditionEvaluator.js'
 import { executeHttpRequest } from './httpRequestExecutor.js'
+import { executeTransformations } from './transformationEngine.js'
 
 export async function executeNode(node, input, context = {}, dependencies = {}) {
   if (node.type === 'trigger') {
@@ -30,6 +31,14 @@ export async function executeNode(node, input, context = {}, dependencies = {}) 
           context,
           dependencies.httpRequestExecutor || undefined,
         ),
+        branch: null,
+      }
+    }
+    if (actionType === 'transform') {
+      const operations =
+        Array.isArray(config.operations) ? config.operations : []
+      return {
+        output: executeTransformations(input, operations, context),
         branch: null,
       }
     }

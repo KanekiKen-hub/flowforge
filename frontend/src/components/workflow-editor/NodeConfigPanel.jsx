@@ -213,6 +213,108 @@ function NodeConfigPanel({ node, workflowId, onChange, onDelete }) {
 
 function renderActionConfiguration(data, updateConfiguration) {
   const configuration = data.configuration || {}
+  if (data.actionType === 'transform') {
+    const operations = Array.isArray(configuration.operations)
+      ? configuration.operations
+      : []
+
+    function updateOperation(index, nextOperation) {
+      updateConfiguration(
+        'operations',
+        operations.map((operation, operationIndex) =>
+          operationIndex === index ? nextOperation : operation,
+        ),
+      )
+    }
+
+    function updateOperationField(index, field, value) {
+      updateOperation(index, { ...operations[index], [field]: value })
+    }
+
+    function addOperation() {
+      updateConfiguration('operations', [
+        ...operations,
+        { type: 'set-field', path: 'output', value: '' },
+      ])
+    }
+
+    function removeOperation(index) {
+      updateConfiguration(
+        'operations',
+        operations.filter((_operation, operationIndex) => operationIndex !== index),
+      )
+    }
+
+    function moveOperation(index, offset) {
+      const nextIndex = index + offset
+      if (nextIndex < 0 || nextIndex >= operations.length) return
+      const reordered = [...operations]
+      const [operation] = reordered.splice(index, 1)
+      reordered.splice(nextIndex, 0, operation)
+      updateConfiguration('operations', reordered)
+    }
+
+    return (
+      <div className="workflow-transform-config">
+        <div className="workflow-http-section-title">Transformation steps</div>
+        {operations.length === 0 && (
+          <p className="workflow-transform-empty">Add a transformation step.</p>
+        )}
+        {operations.map((operation, index) => (
+          <div className="workflow-transform-step" key={`transform-${index}`}>
+            <div className="workflow-transform-step-header">
+              <strong>Step {index + 1}</strong>
+              <div>
+                <button type="button" onClick={() => moveOperation(index, -1)}>Up</button>
+                <button type="button" onClick={() => moveOperation(index, 1)}>Down</button>
+                <button type="button" onClick={() => removeOperation(index)}>Delete</button>
+              </div>
+            </div>
+            <label className="workflow-editor-field">
+              <span>Operation</span>
+              <select
+                value={operation.type || 'set-field'}
+                onChange={(event) =>
+                  updateOperationField(index, 'type', event.target.value)
+                }
+              >
+                <option value="set-field">Set Field</option>
+                <option value="rename-field">Rename Field</option>
+                <option value="remove-field">Remove Field</option>
+                <option value="copy-field">Copy Field</option>
+                <option value="concatenate">Concatenate</option>
+                <option value="arithmetic">Arithmetic</option>
+                <option value="string-operation">String Operation</option>
+                <option value="array-operation">Array Operation</option>
+                <option value="build-object">Build Object</option>
+                <option value="conditional-value">Conditional Value</option>
+              </select>
+            </label>
+            <label className="workflow-editor-field">
+              <span>Operation JSON configuration</span>
+              <textarea
+                rows={7}
+                value={JSON.stringify(operation, null, 2)}
+                onChange={(event) => {
+                  try {
+                    updateOperation(index, JSON.parse(event.target.value))
+                  } catch {
+                    return
+                  }
+                }}
+              />
+            </label>
+          </div>
+        ))}
+        <button type="button" onClick={addOperation}>Add transformation step</button>
+        <div className="workflow-http-help">
+          Dynamic values support <code>{'{{trigger.customer.name}}'}</code>,{' '}
+          <code>{'{{nodeId.body.status}}'}</code>, or{' '}
+          <code>{'{{nodes.nodeId.body.status}}'}</code>. No JavaScript expressions are evaluated.
+        </div>
+      </div>
+    )
+  }
   if (data.actionType === 'http-request') {
     const headers = Array.isArray(configuration.headers)
       ? configuration.headers

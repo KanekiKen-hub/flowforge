@@ -65,6 +65,12 @@ export const actionTypes = [
     description: 'Configure a sample outgoing request.',
     icon: 'http',
   },
+  {
+    id: 'transform',
+    name: 'Transform Data',
+    description: 'Set, rename, remove, copy or calculate JSON values.',
+    icon: 'transform',
+  },
 ]
 
 export const actionConfigurationDefaults = {
@@ -87,5 +93,8 @@ export const actionConfigurationDefaults = {
     queryParams: [],
     body: '{}',
     timeout: 10000,
+  },
+  'transform': {
+    operations: [],
   },
 }
