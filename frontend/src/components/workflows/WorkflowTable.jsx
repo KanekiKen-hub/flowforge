@@ -1,7 +1,14 @@
 import { Link } from 'react-router-dom'
 import WorkflowStatusBadge from './WorkflowStatusBadge.jsx'
 
-function WorkflowTable({ filteredWorkflows, onToggleStatus, totalWorkflows }) {
+function WorkflowTable({
+  filteredWorkflows,
+  onDelete,
+  onToggleStatus,
+  totalWorkflows,
+  busyWorkflowId,
+  loading,
+}) {
   const hasNoWorkflows = totalWorkflows === 0
 
   return (
@@ -13,12 +20,7 @@ function WorkflowTable({ filteredWorkflows, onToggleStatus, totalWorkflows }) {
             Showing {filteredWorkflows.length} of {totalWorkflows} workflows
           </p>
         </div>
-        <span className="workflow-sample-label">Sample data</span>
-      </div>
-
-      <div className="workflow-list-note">
-        Workflow details are not available yet. “Edit (placeholder)” opens the
-        new-workflow placeholder, not an existing workflow editor.
+        {loading && <span className="workflow-sample-label">Loading</span>}
       </div>
 
       <div className="workflow-list-table-scroll">
@@ -27,7 +29,7 @@ function WorkflowTable({ filteredWorkflows, onToggleStatus, totalWorkflows }) {
             <tr>
               <th scope="col">Workflow Name</th>
               <th scope="col">Trigger</th>
-              <th scope="col">Last Run</th>
+              <th scope="col">Updated</th>
               <th scope="col">Status</th>
               <th scope="col">Created At</th>
               <th scope="col">Actions</th>
@@ -43,50 +45,55 @@ function WorkflowTable({ filteredWorkflows, onToggleStatus, totalWorkflows }) {
                   </td>
                   <td>
                     <span className="workflow-trigger-type">
-                      {workflow.triggerLabel}
+                      {workflow.triggerType}
                     </span>
                     <span className="workflow-trigger-description">
-                      {workflow.triggerDescription}
+                      {workflow.description || 'No description'}
                     </span>
                   </td>
-                  <td className="workflow-list-muted">{workflow.lastRun}</td>
+                  <td className="workflow-list-muted">
+                    {workflow.updatedAt
+                      ? new Date(workflow.updatedAt).toLocaleDateString()
+                      : 'Unknown'}
+                  </td>
                   <td>
                     <WorkflowStatusBadge status={workflow.status} />
                   </td>
                   <td>
-                    <time
-                      className="workflow-list-muted"
-                      dateTime={workflow.createdAtDateTime}
-                    >
-                      {workflow.createdAt}
+                    <time className="workflow-list-muted" dateTime={workflow.createdAt}>
+                      {workflow.createdAt ? new Date(workflow.createdAt).toLocaleDateString() : 'Unknown'}
                     </time>
                   </td>
                   <td>
                     <div className="workflow-row-actions">
-                      <button
-                        aria-label={`View details for ${workflow.name}; not available yet`}
-                        className="workflow-row-action workflow-view-disabled"
-                        disabled
-                        title="Workflow detail pages are not implemented yet."
-                        type="button"
-                      >
-                        View
-                      </button>
                       <Link
-                        aria-label={`Edit placeholder for ${workflow.name}`}
+                        aria-label={`Edit ${workflow.name}`}
                         className="workflow-row-action workflow-edit-placeholder"
-                        title="Opens the new-workflow placeholder; it does not edit this workflow."
-                        to="/workflows/new"
+                        to={`/workflows/${encodeURIComponent(workflow.id)}/editor`}
                       >
-                        Edit (placeholder)
+                        Edit
                       </Link>
                       <button
                         aria-label={`${workflow.status === 'active' ? 'Pause' : 'Activate'} ${workflow.name}`}
                         className={`workflow-row-action workflow-toggle-${workflow.status === 'active' ? 'pause' : 'activate'}`}
                         onClick={() => onToggleStatus(workflow.id)}
                         type="button"
+                        disabled={busyWorkflowId === workflow.id}
                       >
                         {workflow.status === 'active' ? 'Pause' : 'Activate'}
+                      </button>
+                      <button
+                        aria-label={`Delete ${workflow.name}`}
+                        className="workflow-row-action"
+                        type="button"
+                        disabled={busyWorkflowId === workflow.id}
+                        onClick={() => {
+                          if (window.confirm(`Delete "${workflow.name}"?`)) {
+                            onDelete(workflow.id)
+                          }
+                        }}
+                      >
+                        Delete
                       </button>
                     </div>
                   </td>

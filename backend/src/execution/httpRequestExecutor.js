@@ -103,6 +103,16 @@ async function validateResolvedHost(url) {
   if (ipv4.status === 'fulfilled') resolved.push(...ipv4.value)
   if (ipv6.status === 'fulfilled') resolved.push(...ipv6.value)
   if (resolved.length === 0) {
+    try {
+      const lookedUp = await dns.lookup(hostname, { all: true })
+      for (const entry of lookedUp) {
+        if (entry?.address) resolved.push(entry.address)
+      }
+    } catch {
+      // Handled by empty resolved check below.
+    }
+  }
+  if (resolved.length === 0) {
     throw createHttpError(400, 'HTTP Request hostname could not be resolved.')
   }
   for (const address of resolved) {
@@ -196,10 +206,6 @@ function requestOnce(options, pinnedAddress, redirectCount = 0) {
       reject(createHttpError(499, 'HTTP Request was cancelled.'))
       return
     }
-    if (options.signal?.aborted) {
-      reject(createHttpError(499, 'HTTP Request was cancelled.'))
-      return
-    }
     const transport = options.url.protocol === 'https:' ? https : http
     const request = transport.request({
       protocol: options.url.protocol,
@@ -215,7 +221,6 @@ function requestOnce(options, pinnedAddress, redirectCount = 0) {
         pinnedAddress.includes(':') ? 6 : 4),
       servername: options.url.hostname,
       rejectUnauthorized: true,
-      signal: options.signal,
       signal: options.signal,
     }, (response) => {
       const chunks = []
@@ -318,6 +323,9 @@ export async function executeHttpRequest(config, context = {}, dependencies = {}
       while (redirectCount <= 5) {
         validateHttpUrl(currentUrl)
         const pinnedAddress = await resolveHost(currentUrl)
+        if (signal?.aborted) {
+          throw createHttpError(499, 'HTTP Request was cancelled.')
+        }
         let response
         try {
           response = await sendRequest(
@@ -327,6 +335,13 @@ export async function executeHttpRequest(config, context = {}, dependencies = {}
           )
         } catch (error) {
           if (error?.statusCode) throw error
+          if (
+            signal?.aborted ||
+            error?.name === 'AbortError' ||
+            error?.code === 'ABORT_ERR'
+          ) {
+            throw createHttpError(499, 'HTTP Request was cancelled.')
+          }
           if (error?.code === 'ECONNRESET') {
             throw createHttpError(502, 'HTTP Request network error.')
           }

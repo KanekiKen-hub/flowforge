@@ -27,6 +27,25 @@
   line-height: 1.6;
 }
 
+.workflows-header-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.workflows-editor-link {
+  color: #6255d9;
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.workflows-editor-link:hover {
+  color: #4034b0;
+  text-decoration: underline;
+}
+
 .workflows-create-button {
   min-height: 40px;
   display: inline-flex;
@@ -503,6 +522,10 @@
     align-items: flex-start;
     flex-direction: column;
     gap: 13px;
+  }
+
+  .workflows-header-actions {
+    flex-wrap: wrap;
   }
 
   .workflows-create-button {

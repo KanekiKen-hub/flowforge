@@ -4,7 +4,8 @@ const statusOptions = [
   { value: 'all', label: 'All statuses' },
   { value: 'active', label: 'Active' },
   { value: 'paused', label: 'Paused' },
-  { value: 'failed', label: 'Failed' },
+  { value: 'draft', label: 'Draft' },
+  { value: 'archived', label: 'Archived' },
 ]
 
 const triggerOptions = [

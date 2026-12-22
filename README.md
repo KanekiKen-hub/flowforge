@@ -90,7 +90,7 @@ Condition: Is the user's plan "Pro"?
 
 ## Planned Features
 
-> **Note:** The repository currently contains the Vite starter frontend and a minimal Express health-check API. Product features below are still planned.
+> **Note:** The repository contains the FlowForge frontend and a foundational Express health-check API. Product features below are still planned.
 
 ### Authentication & Authorization
 - [ ] User registration and login
@@ -136,7 +136,7 @@ Condition: Is the user's plan "Pro"?
 |---|---|
 | Frontend | React, JavaScript, React Router |
 | Backend | Node.js, Express.js |
-| Database | PostgreSQL |
+| Database | MySQL |
 | Job Queue | BullMQ, Redis |
 | Real-Time | Socket.IO / WebSockets |
 | Auth | JWT |
@@ -169,7 +169,7 @@ graph TD
     end
 
     subgraph Storage ["Storage"]
-        PG["PostgreSQL"]
+        DB["MySQL"]
         RD["Redis"]
     end
 
@@ -187,7 +187,7 @@ graph TD
     W1 -->|Emit| SOCK
     W2 -->|Emit| SOCK
     SOCK --> RTClient
-    API -->|Query| PG
+    API -->|Query| DB
 ```
 
 ---
@@ -259,10 +259,12 @@ The Vite development server prints its local URL when it starts. The existing Re
 ```sh
 cd backend
 npm install
+npm run dev
+# or run it once with
 npm start
 ```
 
-The API listens on port `3000` by default. Its health check is available at `http://localhost:3000/api/health` and returns `{"status":"ok"}`. Set the `PORT` environment variable to use a different port.
+The API listens on port `5000` by default. Its health check is available at `http://localhost:5000/api/health` and returns `success`, `applicationName`, `status`, and `timestamp` fields. Set the `PORT` environment variable to use a different port.
 
 From the repository root, the equivalent commands are `npm run dev:frontend` and `npm run dev:backend`.
 
@@ -272,7 +274,7 @@ From the repository root, the equivalent commands are `npm run dev:frontend` and
 
 ### Phase 1 — Foundation
 - Project scaffolding
-- PostgreSQL schema design
+- MySQL schema design
 - User authentication (register, login, JWT)
 - Basic Express API structure
 - Protected routes
@@ -325,7 +327,7 @@ From the repository root, the equivalent commands are `npm run dev:frontend` and
 
 > **Stage: Initial Development**
 
-The existing Vite starter is in place, along with a minimal Express API scaffold and a health-check endpoint. Product functionality remains on the roadmap.
+The existing frontend is in place, along with a foundational Express API scaffold and a health-check endpoint. Product functionality remains on the roadmap.
 
 | Area | Status |
 |---|---|
@@ -339,7 +341,7 @@ The existing Vite starter is in place, along with a minimal Express API scaffold
 | Real-time layer | Not started |
 | Deployment | Not started |
 
-The backend reads `PORT` from the environment and defaults to `3000`; see `backend/.env.example` for the local setting.
+The backend reads `PORT` from the environment and defaults to `5000`; see `backend/.env.example` for the local setting.
 
 ---
 

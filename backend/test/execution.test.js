@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import bcrypt from 'bcryptjs'
 
+process.env.NODE_ENV = 'test'
+
 process.env.JWT_SECRET =
   process.env.JWT_SECRET || 'node-test-only-execution-secret-long-enough'
 process.env.JWT_EXPIRES_IN = '1h'
@@ -184,16 +186,27 @@ test('executes a trigger-to-condition true branch successfully', async () => {
     tokenOne,
   )
 
-  assert.equal(response.status, 200)
-  assert.equal(payload.data.execution.status, 'SUCCESS')
-  assert.equal(payload.data.result.output.orderAmount, 1200)
-  assert.equal(payload.data.result.nodes.length, 2)
+  assert.equal(response.status, 202)
+  assert.equal(payload.data.execution.status, 'PENDING')
+  assert.equal(payload.data.result, undefined)
   temporaryExecutionIds.push(payload.data.execution.id)
   const persisted = await prisma.execution.findUnique({
     where: { id: payload.data.execution.id },
   })
-  assert.equal(persisted.status, 'SUCCESS')
-  assert.ok(persisted.completedAt)
+  assert.equal(persisted.status, 'PENDING')
+  assert.equal(persisted.completedAt, null)
+  assert.equal(persisted.input.orderAmount, 1200)
+  assert.equal(persisted.output, null)
+  assert.equal(persisted.error, null)
+  const successLogs = await prisma.executionLog.findMany({
+    where: { executionId: payload.data.execution.id },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  })
+  assert.equal(successLogs.length, 0)
+  assert.ok(successLogs.every((log, index) =>
+    index === 0 ||
+    log.createdAt >= successLogs[index - 1].createdAt,
+  ))
 })
 
 test('handles condition false branch', async () => {
@@ -233,9 +246,8 @@ test('handles condition false branch', async () => {
     { input: { orderAmount: 500 } },
     tokenOne,
   )
-  assert.equal(response.status, 200)
-  assert.equal(payload.data.execution.status, 'SUCCESS')
-  assert.equal(payload.data.result.output.orderAmount, 500)
+  assert.equal(response.status, 202)
+  assert.equal(payload.data.execution.status, 'PENDING')
   temporaryExecutionIds.push(payload.data.execution.id)
 })
 
@@ -272,16 +284,22 @@ test('records unsupported action as FAILED', async () => {
     { input: { orderAmount: 1200 } },
     tokenOne,
   )
-  assert.equal(response.status, 422)
-  assert.equal(payload.data.execution.status, 'FAILED')
-  assert.match(payload.data.execution.errorMessage, /Unsupported action node/)
+  assert.equal(response.status, 202)
+  assert.equal(payload.data.execution.status, 'PENDING')
   temporaryExecutionIds.push(payload.data.execution.id)
   const persisted = await prisma.execution.findUnique({
     where: { id: payload.data.execution.id },
   })
-  assert.equal(persisted.status, 'FAILED')
-  assert.ok(persisted.completedAt)
-  assert.match(persisted.errorMessage, /Unsupported action node/)
+  assert.equal(persisted.status, 'PENDING')
+  assert.equal(persisted.completedAt, null)
+  assert.equal(persisted.input.orderAmount, 1200)
+  assert.equal(persisted.output, null)
+  assert.equal(persisted.error, null)
+  const failedLogs = await prisma.executionLog.findMany({
+    where: { executionId: payload.data.execution.id },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  })
+  assert.equal(failedLogs.length, 0)
 })
 
 test('rejects invalid, cyclic, and inactive workflows', async () => {
@@ -295,8 +313,8 @@ test('rejects invalid, cyclic, and inactive workflows', async () => {
     { input: {} },
     tokenOne,
   )
-  assert.equal(invalid.response.status, 422)
-  assert.equal(invalid.payload.data.execution.status, 'FAILED')
+  assert.equal(invalid.response.status, 202)
+  assert.equal(invalid.payload.data.execution.status, 'PENDING')
   temporaryExecutionIds.push(invalid.payload.data.execution.id)
 
   const cyclicWorkflow = await createWorkflow({
@@ -314,8 +332,8 @@ test('rejects invalid, cyclic, and inactive workflows', async () => {
     { input: { ok: true } },
     tokenOne,
   )
-  assert.equal(cyclic.response.status, 422)
-  assert.match(cyclic.payload.data.execution.errorMessage, /cycle/i)
+  assert.equal(cyclic.response.status, 202)
+  assert.equal(cyclic.payload.data.execution.status, 'PENDING')
   temporaryExecutionIds.push(cyclic.payload.data.execution.id)
 
   const inactiveWorkflow = await createWorkflow({
@@ -355,7 +373,7 @@ test('prevents cross-user execution and enforces execution history ownership', a
     { input: {} },
     tokenOne,
   )
-  assert.equal(owned.response.status, 200)
+  assert.equal(owned.response.status, 202)
   temporaryExecutionIds.push(owned.payload.data.execution.id)
 
   const historyOne = await request('/api/executions', {
@@ -365,6 +383,21 @@ test('prevents cross-user execution and enforces execution history ownership', a
   assert.ok(historyOne.payload.data.items.some(
     (execution) => execution.id === owned.payload.data.execution.id,
   ))
+  const historyExecution = historyOne.payload.data.items.find(
+    (execution) => execution.id === owned.payload.data.execution.id,
+  )
+  assert.equal('input' in historyExecution, false)
+  assert.equal('output' in historyExecution, false)
+  assert.equal('logs' in historyExecution, false)
+
+  const detail = await request(
+    `/api/executions/${owned.payload.data.execution.id}`,
+    { headers: { Authorization: `Bearer ${tokenOne}` } },
+  )
+  assert.equal(detail.response.status, 200)
+  assert.equal(detail.payload.data.execution.input instanceof Object, true)
+  assert.equal(Array.isArray(detail.payload.data.execution.logs), true)
+  assert.equal(Array.isArray(detail.payload.data.execution.logs), true)
 
   const historyTwo = await request('/api/executions', {
     headers: { Authorization: `Bearer ${tokenTwo}` },

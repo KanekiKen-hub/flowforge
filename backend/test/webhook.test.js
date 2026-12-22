@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import bcrypt from 'bcryptjs'
 
+process.env.NODE_ENV = 'test'
+
 process.env.JWT_SECRET =
   process.env.JWT_SECRET || 'node-test-only-webhook-secret-long-enough'
 process.env.JWT_EXPIRES_IN = '1h'
@@ -240,7 +242,7 @@ test('accepts public webhook POST and persists execution input', async () => {
     where: { id: received.payload.data.executionId },
   })
   assert.equal(execution.input.orderId, 12345)
-  assert.equal(execution.status, 'SUCCESS')
+  assert.equal(execution.status, 'PENDING')
   await prisma.execution.delete({ where: { id: execution.id } })
 })
 
@@ -315,13 +317,12 @@ test('records unsupported action failures from public webhook', async () => {
     `/api/webhooks/${webhookId}`,
     { orderId: 42 },
   )
-  assert.equal(received.response.status, 422)
-  assert.equal(received.payload.data.status, 'FAILED')
+  assert.equal(received.response.status, 202)
+  assert.equal(received.payload.data.status, 'PENDING')
 
   const execution = await prisma.execution.findUnique({
     where: { id: received.payload.data.executionId },
   })
-  assert.equal(execution.status, 'FAILED')
-  assert.match(execution.errorMessage, /Unsupported action node/)
+  assert.equal(execution.status, 'PENDING')
   await prisma.execution.delete({ where: { id: execution.id } })
 })

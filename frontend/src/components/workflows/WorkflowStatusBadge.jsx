@@ -2,6 +2,8 @@ const statusLabels = {
   active: 'Active',
   paused: 'Paused',
   failed: 'Failed',
+  draft: 'Draft',
+  archived: 'Archived',
 }
 
 function WorkflowStatusBadge({ status }) {

@@ -1,4 +1,5 @@
 import { prisma } from '../config/prisma.js'
+import { env } from '../config/env.js'
 import { createHttpError } from '../utils/httpError.js'
 import { ExecutionStatus } from '../execution/executionStatus.js'
 import { createExecutionLogger } from '../execution/executionLogger.js'
@@ -9,6 +10,11 @@ import {
   unregisterExecutionController,
   cancelActiveExecution,
 } from '../execution/executionController.js'
+import { enqueueExecution } from '../queue/executionQueue.js'
+import {
+  publishExecutionCancellation,
+  subscribeExecutionCancellation,
+} from '../queue/cancellationBus.js'
 
 function validateGraph(nodes, edges) {
   if (nodes.length === 0) {
@@ -91,6 +97,7 @@ export async function executeWorkflow(
   workflowId,
   input = {},
   idempotencyKey,
+  options = {},
 ) {
   if (input !== undefined && input !== null &&
     (typeof input !== 'object' || Array.isArray(input))) {
@@ -107,7 +114,7 @@ export async function executeWorkflow(
   if (!workflow) {
     throw createHttpError(404, 'Workflow not found.')
   }
-  if (workflow.status !== 'active') {
+  if (!options.executionId && workflow.status !== 'active') {
     throw createHttpError(409, 'Only active workflows can be executed.')
   }
 
@@ -119,7 +126,7 @@ export async function executeWorkflow(
   }
 
   const normalizedKey = idempotencyKey?.trim()
-  if (normalizedKey) {
+  if (normalizedKey && !options.executionId) {
     await prisma.executionIdempotency.deleteMany({
       where: { expiresAt: { lt: new Date() } },
     })
@@ -148,15 +155,70 @@ export async function executeWorkflow(
     }
   }
 
-  const execution = await prisma.execution.create({
-    data: {
-      workflowId: workflow.id,
-      status: ExecutionStatus.PENDING,
-      input: executionInput,
-    },
-  })
+  let execution
+  if (options.executionId) {
+    execution = await prisma.execution.findFirst({
+      where: {
+        id: options.executionId,
+        workflowId: workflow.id,
+        workflow: { userId },
+      },
+    })
+    if (!execution) {
+      throw createHttpError(404, 'Execution not found.')
+    }
+    const terminalStatuses = [
+      ExecutionStatus.SUCCESS,
+      ExecutionStatus.FAILED,
+      ExecutionStatus.CANCELLED,
+    ]
+    if (terminalStatuses.includes(execution.status) ||
+      (execution.status === ExecutionStatus.RUNNING && !options.alreadyClaimed)) {
+      return {
+        execution: serializeExecution(execution, true),
+        result: {
+          status: execution.status,
+          output: execution.output ?? null,
+          nodeResults: {},
+          nodes: [],
+          logs: [],
+          reused: true,
+        },
+      }
+    }
+    if (!options.alreadyClaimed) {
+      const claimed = await prisma.execution.updateMany({
+        where: { id: execution.id, status: ExecutionStatus.PENDING },
+        data: { status: ExecutionStatus.RUNNING, startedAt: new Date() },
+      })
+      if (claimed.count === 0) {
+        const latest = await prisma.execution.findUnique({
+          where: { id: execution.id },
+        })
+        return {
+          execution: serializeExecution(latest || execution, true),
+          result: {
+            status: latest?.status || execution.status,
+            output: latest?.output ?? null,
+            nodeResults: {},
+            nodes: [],
+            logs: [],
+            reused: true,
+          },
+        }
+      }
+    }
+  } else {
+    execution = await prisma.execution.create({
+      data: {
+        workflowId: workflow.id,
+        status: ExecutionStatus.PENDING,
+        input: executionInput,
+      },
+    })
+  }
 
-  if (normalizedKey) {
+  if (normalizedKey && !options.executionId) {
     await prisma.executionIdempotency.create({
       data: {
         userId,
@@ -170,21 +232,49 @@ export async function executeWorkflow(
 
   const logger = createExecutionLogger(prisma, execution.id)
   const controller = registerExecutionController(execution.id)
+  const cancellationSubscription = options.executionId
+    ? subscribeExecutionCancellation(
+        execution.id,
+        () => controller.abort(),
+        async () => {
+          const persisted = await prisma.execution.findUnique({
+            where: { id: execution.id },
+            select: { status: true },
+          })
+          return persisted?.status === ExecutionStatus.CANCELLED
+        },
+        {
+          useRedis:
+            options.useRedis ?? env.nodeEnvironment !== 'test',
+        },
+      )
+    : null
   const overallDeadline = Date.now() + (workflow.triggerConfig?.executionTimeoutMs
     ? Math.min(Math.max(Number(workflow.triggerConfig.executionTimeoutMs), 1000), 300000)
     : 300000)
-  await logger.log('Execution created')
   let failedNodeId = null
 
   try {
+    if (options.executionId) {
+      if (await cancellationSubscription.checkNow() || controller.signal.aborted) {
+        throw Object.assign(new Error('Execution was cancelled.'), {
+          statusCode: 499,
+        })
+      }
+      if (workflow.status !== 'active') {
+        throw createHttpError(409, 'Only active workflows can be executed.')
+      }
+    } else {
+      await logger.log('Execution created')
+      await prisma.execution.updateMany({
+        where: { id: execution.id, status: ExecutionStatus.PENDING },
+        data: { status: ExecutionStatus.RUNNING },
+      })
+    }
+    await logger.log('Execution started')
+
     const graph = validateGraph(workflow.nodes, workflow.edges)
     const triggerInput = validateTriggerInput(graph.trigger, input)
-
-    await prisma.execution.update({
-      where: { id: execution.id },
-      data: { status: ExecutionStatus.RUNNING },
-    })
-    await logger.log('Execution started')
 
     const nodeResults = {}
     let currentOutput = triggerInput
@@ -255,6 +345,7 @@ export async function executeWorkflow(
       )
       nodeResults[node.id] = nodeResult.output
       executionContext.nodes[node.id] = nodeResult.output
+      currentOutput = nodeResult.output
       resultNodes.push({
         id: node.id,
         type: node.type,
@@ -284,6 +375,12 @@ export async function executeWorkflow(
       })
       failedNodeId = null
 
+      if (controller.signal.aborted) {
+        throw Object.assign(new Error('Execution was cancelled.'), {
+          statusCode: 499,
+        })
+      }
+
       const outgoing = graph.adjacency.get(currentNodeId) ?? []
       if (outgoing.length === 0) break
 
@@ -302,25 +399,57 @@ export async function executeWorkflow(
           'Workflow graph has ambiguous outgoing connections.',
         )
       }
-      currentOutput = nodeResult.output
       currentNodeId = selectedEdges[0].targetNodeId
+    }
+
+    if (controller.signal.aborted) {
+      throw Object.assign(new Error('Execution was cancelled.'), {
+        statusCode: 499,
+      })
+    }
+
+    const completedAt = new Date()
+    const finalized = await prisma.execution.updateMany({
+      where: {
+        id: execution.id,
+        status: { in: [ExecutionStatus.PENDING, ExecutionStatus.RUNNING] },
+      },
+      data: {
+        status: ExecutionStatus.SUCCESS,
+        completedAt,
+        errorMessage: null,
+        output: currentOutput,
+        error: null,
+      },
+    })
+    if (finalized.count === 0) {
+      const latest = await prisma.execution.findUnique({
+        where: { id: execution.id },
+      })
+      if (latest?.status === ExecutionStatus.CANCELLED) {
+        throw Object.assign(new Error('Execution was cancelled.'), {
+          statusCode: 499,
+        })
+      }
+      return {
+        execution: serializeExecution(latest || execution, true),
+        result: {
+          status: latest?.status || ExecutionStatus.SUCCESS,
+          output: latest?.output ?? currentOutput,
+          nodeResults,
+          nodes: resultNodes,
+          logs: logger.toJSON(),
+        },
+      }
     }
 
     await logger.log('Execution completed', {
       level: 'INFO',
       metadata: { status: ExecutionStatus.SUCCESS },
     })
-    const completed = await prisma.execution.update({
+    const completed = await prisma.execution.findUnique({
       where: { id: execution.id },
-      data: {
-        status: ExecutionStatus.SUCCESS,
-        completedAt: new Date(),
-        errorMessage: null,
-        output: currentOutput,
-        error: null,
-      },
     })
-    unregisterExecutionController(execution.id)
 
     return {
       execution: serializeExecution(completed, true),
@@ -337,20 +466,24 @@ export async function executeWorkflow(
       error instanceof Error
         ? error.message.slice(0, 191)
         : 'Workflow execution failed.'
-    const cancelled = error?.statusCode === 499 ||
-      controller.signal.aborted
-    const timedOut = error?.statusCode === 504
+    const persisted = await prisma.execution.findUnique({
+      where: { id: execution.id },
+      select: { status: true },
+    })
+    const cancelled =
+      error?.statusCode === 499 ||
+      controller.signal.aborted ||
+      persisted?.status === ExecutionStatus.CANCELLED
+    const timedOut = !cancelled && error?.statusCode === 504
     const finalStatus = cancelled
       ? ExecutionStatus.CANCELLED
-      : timedOut
-        ? ExecutionStatus.FAILED
-        : ExecutionStatus.FAILED
+      : ExecutionStatus.FAILED
     const finalError = timedOut
       ? { message: 'Execution timed out.' }
       : cancelled
         ? { message: 'Execution was cancelled.' }
         : { message }
-    await logger.log('Execution failed', {
+    await logger.log(cancelled ? 'Execution cancelled' : 'Execution failed', {
       level: cancelled ? 'WARN' : 'ERROR',
       nodeId: failedNodeId,
       metadata: { status: finalStatus },
@@ -364,27 +497,39 @@ export async function executeWorkflow(
           },
         },
       })
-      if (node) {
+      if (node && ['PENDING', 'RUNNING', ...(cancelled ? ['CANCELLED'] : [])].includes(node.status)) {
         const completedAt = new Date()
         await prisma.executionNode.update({
           where: { id: node.id },
           data: {
-            status: cancelled
-              ? 'CANCELLED'
-              : timedOut
-                ? 'FAILED'
-                : 'FAILED',
-            completedAt,
-            durationMs: node.startedAt
-              ? completedAt.getTime() - node.startedAt.getTime()
-              : null,
+            status: cancelled ? 'CANCELLED' : 'FAILED',
+            completedAt: node.completedAt ?? completedAt,
+            durationMs:
+              node.durationMs ??
+              (node.startedAt ? completedAt.getTime() - node.startedAt.getTime() : null),
             error: finalError,
           },
         })
       }
     }
-    const failed = await prisma.execution.update({
-      where: { id: execution.id },
+    if (cancelled) {
+      await prisma.executionNode.updateMany({
+        where: {
+          executionId: execution.id,
+          status: { in: ['PENDING', 'RUNNING'] },
+        },
+        data: {
+          status: 'CANCELLED',
+          completedAt: new Date(),
+          error: finalError,
+        },
+      })
+    }
+    await prisma.execution.updateMany({
+      where: {
+        id: execution.id,
+        status: { in: [ExecutionStatus.PENDING, ExecutionStatus.RUNNING] },
+      },
       data: {
         status: finalStatus,
         completedAt: new Date(),
@@ -393,22 +538,27 @@ export async function executeWorkflow(
         error: finalError,
       },
     })
-    unregisterExecutionController(execution.id)
+    const failed = await prisma.execution.findUnique({
+      where: { id: execution.id },
+    })
     return {
       execution: serializeExecution(failed, true),
       result: {
-        status: finalStatus,
+        status: failed?.status || finalStatus,
         output: null,
         nodeResults: {},
         nodes: [],
         logs: logger.toJSON(),
-        error: message,
+        error: finalError.message,
       },
     }
+  } finally {
+    cancellationSubscription?.unsubscribe()
+    unregisterExecutionController(execution.id)
   }
 }
 
-export async function cancelExecution(userId, executionId) {
+export async function cancelExecution(userId, executionId, options = {}) {
   const execution = await prisma.execution.findFirst({
     where: {
       id: executionId,
@@ -418,40 +568,331 @@ export async function cancelExecution(userId, executionId) {
   if (!execution) {
     throw createHttpError(404, 'Execution not found.')
   }
-  if (!['PENDING', 'RUNNING'].includes(execution.status)) {
+  if (![ExecutionStatus.PENDING, ExecutionStatus.RUNNING].includes(execution.status)) {
     throw createHttpError(409, 'Only active executions can be cancelled.')
   }
 
-  const cancelled = cancelActiveExecution(execution.id)
   const completedAt = new Date()
-  const updated = await prisma.execution.update({
-    where: { id: execution.id },
-    data: {
-      status: ExecutionStatus.CANCELLED,
-      completedAt,
-      errorMessage: 'Execution was cancelled.',
-      error: { message: 'Execution was cancelled.' },
-    },
+  const cancelError = { message: 'Execution was cancelled.' }
+  const updated = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.execution.updateMany({
+      where: {
+        id: execution.id,
+        status: { in: [ExecutionStatus.PENDING, ExecutionStatus.RUNNING] },
+      },
+      data: {
+        status: ExecutionStatus.CANCELLED,
+        completedAt,
+        errorMessage: cancelError.message,
+        error: cancelError,
+      },
+    })
+    if (claimed.count === 0) return null
+
+    await tx.executionNode.updateMany({
+      where: {
+        executionId: execution.id,
+        status: { in: ['PENDING', 'RUNNING'] },
+      },
+      data: {
+        status: 'CANCELLED',
+        completedAt,
+        error: cancelError,
+      },
+    })
+    await tx.executionLog.create({
+      data: {
+        executionId: execution.id,
+        level: 'WARN',
+        message: 'Execution cancellation requested.',
+        metadata: { status: ExecutionStatus.CANCELLED },
+      },
+    })
+    return tx.execution.findUnique({ where: { id: execution.id } })
   })
-  await prisma.executionNode.updateMany({
-    where: {
-      executionId: execution.id,
-      status: { in: ['PENDING', 'RUNNING'] },
-    },
-    data: {
-      status: 'CANCELLED',
-      completedAt,
-    },
-  })
-  await prisma.executionLog.create({
-    data: {
-      executionId: execution.id,
-      level: 'WARN',
-      message: 'Execution cancellation requested.',
-      metadata: { status: ExecutionStatus.CANCELLED },
-    },
-  })
+
+  if (!updated) {
+    throw createHttpError(409, 'Only active executions can be cancelled.')
+  }
+
+  cancelActiveExecution(execution.id)
+  const useRedis = options.useRedis ?? env.nodeEnvironment !== 'test'
+  if (useRedis) {
+    try {
+      await publishExecutionCancellation(execution.id)
+    } catch {
+      // MySQL state is authoritative; Redis is a best-effort fast signal.
+    }
+  }
   return serializeExecution(updated, true)
+}
+
+export async function createQueuedExecution(
+  userId,
+  workflowId,
+  input = {},
+  idempotencyKey,
+) {
+  if ((input !== null && typeof input !== 'object') || Array.isArray(input)) {
+    throw createHttpError(400, 'Trigger input must be a JSON object.')
+  }
+  if (idempotencyKey !== undefined &&
+    (typeof idempotencyKey !== 'string' ||
+      idempotencyKey.trim().length < 8 ||
+      idempotencyKey.trim().length > 128)) {
+    throw createHttpError(400, 'Idempotency key must be between 8 and 128 characters.')
+  }
+
+  const executionInput =
+    input !== null && typeof input === 'object' && !Array.isArray(input)
+      ? input
+      : {}
+  const workflow = await prisma.workflow.findFirst({
+    where: { id: workflowId, userId },
+  })
+  if (!workflow) throw createHttpError(404, 'Workflow not found.')
+  if (workflow.status !== 'active') {
+    throw createHttpError(409, 'Only active workflows can be executed.')
+  }
+
+  const normalizedKey = idempotencyKey?.trim()
+  if (normalizedKey) {
+    await prisma.executionIdempotency.deleteMany({
+      where: { expiresAt: { lt: new Date() } },
+    })
+    const existing = await prisma.executionIdempotency.findUnique({
+      where: {
+        userId_workflowId_key: {
+          userId,
+          workflowId,
+          key: normalizedKey,
+        },
+      },
+      include: { execution: true },
+    })
+    if (existing && existing.expiresAt >= new Date()) {
+      return {
+        execution: serializeExecution(existing.execution, true),
+        reused: true,
+      }
+    }
+  }
+
+  let execution
+  try {
+    execution = await prisma.$transaction(async (tx) => {
+      const created = await tx.execution.create({
+        data: {
+          workflowId,
+          status: ExecutionStatus.PENDING,
+          input: executionInput,
+        },
+      })
+      if (normalizedKey) {
+        await tx.executionIdempotency.create({
+          data: {
+            userId,
+            workflowId,
+            key: normalizedKey,
+            executionId: created.id,
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          },
+        })
+      }
+      return created
+    })
+  } catch (error) {
+    if (error?.code === 'P2002' && normalizedKey) {
+      const existing = await prisma.executionIdempotency.findUnique({
+        where: {
+          userId_workflowId_key: {
+            userId,
+            workflowId,
+            key: normalizedKey,
+          },
+        },
+        include: { execution: true },
+      })
+      if (existing) {
+        return {
+          execution: serializeExecution(existing.execution, true),
+          reused: true,
+        }
+      }
+    }
+    throw error
+  }
+
+  return { execution: serializeExecution(execution, true), reused: false }
+}
+
+/**
+ * Atomically mark an active execution (and its active nodes) as FAILED.
+ * Shared across queue enqueue failures, stalled worker recovery, and worker failure handlers.
+ */
+export async function failExecutionFromQueue(
+  executionId,
+  {
+    allowedStatuses = [ExecutionStatus.PENDING, ExecutionStatus.RUNNING],
+    message = 'Execution worker failed.',
+    metadata = { status: ExecutionStatus.FAILED },
+    deleteIdempotency = false,
+  } = {},
+) {
+  const completedAt = new Date()
+  const normalizedMessage = String(message || 'Execution worker failed.').slice(0, 191)
+  const failureError = { message: normalizedMessage }
+
+  const transitioned = await prisma.$transaction(async (tx) => {
+    const updated = await tx.execution.updateMany({
+      where: {
+        id: executionId,
+        status: { in: allowedStatuses },
+      },
+      data: {
+        status: ExecutionStatus.FAILED,
+        completedAt,
+        errorMessage: normalizedMessage,
+        error: failureError,
+      },
+    })
+    if (updated.count === 0) return false
+
+    await tx.executionNode.updateMany({
+      where: {
+        executionId,
+        status: { in: ['PENDING', 'RUNNING'] },
+      },
+      data: {
+        status: 'FAILED',
+        completedAt,
+        error: failureError,
+      },
+    })
+    await tx.executionLog.create({
+      data: {
+        executionId,
+        level: 'ERROR',
+        message: normalizedMessage,
+        metadata,
+      },
+    })
+    if (deleteIdempotency) {
+      await tx.executionIdempotency.deleteMany({
+        where: { executionId },
+      })
+    }
+    return true
+  })
+
+  if (!transitioned) return null
+  const execution = await prisma.execution.findUnique({
+    where: { id: executionId },
+  })
+  return execution ? serializeExecution(execution, true) : null
+}
+
+/**
+ * Enqueue a newly created execution record onto BullMQ. If enqueueing fails,
+ * mark the execution FAILED and clean up its idempotency lock so retries succeed.
+ */
+export async function dispatchQueuedExecution(
+  queuedResult,
+  { userId, workflowId },
+  dependencies = {},
+) {
+  const bypassQueue =
+    !dependencies.enqueueExecution &&
+    !dependencies.queueOverride &&
+    env.nodeEnvironment === 'test'
+
+  if (bypassQueue || queuedResult.reused) {
+    return {
+      queued: true,
+      execution: queuedResult.execution,
+      reused: Boolean(queuedResult.reused),
+    }
+  }
+
+  const enqueue = dependencies.enqueueExecution || enqueueExecution
+  try {
+    await enqueue(
+      {
+        executionId: queuedResult.execution.id,
+        workflowId,
+        userId,
+      },
+      dependencies.queueOverride,
+    )
+    return {
+      queued: true,
+      execution: queuedResult.execution,
+      reused: false,
+    }
+  } catch {
+    const failedExecution = await failExecutionFromQueue(
+      queuedResult.execution.id,
+      {
+        allowedStatuses: [ExecutionStatus.PENDING],
+        message: 'Execution could not be queued.',
+        metadata: { status: ExecutionStatus.FAILED, reason: 'queue_unavailable' },
+        deleteIdempotency: true,
+      },
+    )
+    return {
+      queued: false,
+      execution: failedExecution || queuedResult.execution,
+      reused: false,
+    }
+  }
+}
+
+export async function executeExistingExecution(
+  userId,
+  workflowId,
+  executionId,
+  options = {},
+) {
+  const execution = await prisma.execution.findFirst({
+    where: {
+      id: executionId,
+      workflowId,
+      workflow: { userId },
+    },
+  })
+  if (!execution) {
+    throw createHttpError(404, 'Execution not found.')
+  }
+  const terminalStatuses = [
+    ExecutionStatus.SUCCESS,
+    ExecutionStatus.FAILED,
+    ExecutionStatus.CANCELLED,
+  ]
+  if (terminalStatuses.includes(execution.status) ||
+    (execution.status === ExecutionStatus.RUNNING && !options.alreadyClaimed)) {
+    return {
+      execution: serializeExecution(execution, true),
+      result: {
+        status: execution.status,
+        output: execution.output ?? null,
+        nodeResults: {},
+        nodes: [],
+        logs: [],
+        reused: true,
+      },
+    }
+  }
+  return executeWorkflow(
+    userId,
+    workflowId,
+    execution.input ?? {},
+    undefined,
+    {
+      executionId,
+      alreadyClaimed: Boolean(options.alreadyClaimed),
+      useRedis: options.useRedis,
+    },
+  )
 }
 
 export async function listExecutions(userId, query = {}) {

@@ -1,8 +1,9 @@
-import AuthPage from '../components/common/AuthPage.jsx'
+import AuthForm from '../components/common/AuthForm.jsx'
 
 function Register() {
   return (
-    <AuthPage
+    <AuthForm
+      mode="register"
       title="Create your account"
       description="Set up your FlowForge account to get started."
       alternateLabel="Already have an account?"

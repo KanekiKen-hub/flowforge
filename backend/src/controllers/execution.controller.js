@@ -1,22 +1,39 @@
 import {
   cancelExecution,
-  executeWorkflow,
+  createQueuedExecution,
+  dispatchQueuedExecution,
   getExecution,
   listExecutions,
 } from '../services/execution.service.js'
 
 export async function execute(request, response, next) {
   try {
-    const result = await executeWorkflow(
+    const result = await createQueuedExecution(
       request.user.id,
       request.params.id,
       request.body?.input,
       request.headers['idempotency-key'],
     )
-    const statusCode =
-      result.execution.status === 'FAILED' ? 422 : 200
-    response.status(statusCode).json({
-      success: result.execution.status === 'SUCCESS',
+    const dispatch = await dispatchQueuedExecution(result, {
+      userId: request.user.id,
+      workflowId: request.params.id,
+    })
+    if (!dispatch.queued) {
+      response.status(503).json({
+        success: false,
+        error: {
+          message: 'Execution could not be queued.',
+          statusCode: 503,
+        },
+        data: {
+          execution: dispatch.execution,
+          reused: false,
+        },
+      })
+      return
+    }
+    response.status(202).json({
+      success: true,
       data: result,
     })
   } catch (error) {

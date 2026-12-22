@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import { prisma } from '../config/prisma.js'
 import { createHttpError } from '../utils/httpError.js'
-import { executeWorkflow } from './execution.service.js'
+import { createQueuedExecution } from './execution.service.js'
 
 function validateWebhookNode(workflow) {
   const webhookNodes = workflow.nodes.filter((node) =>
@@ -108,5 +108,6 @@ export async function receiveWebhook(webhookId, payload) {
   }
   validateWebhookNode(workflow)
 
-  return executeWorkflow(workflow.userId, workflow.id, payload)
+  const queued = await createQueuedExecution(workflow.userId, workflow.id, payload)
+  return { ...queued, executionUserId: workflow.userId }
 }

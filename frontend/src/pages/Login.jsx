@@ -1,8 +1,9 @@
-import AuthPage from '../components/common/AuthPage.jsx'
+import AuthForm from '../components/common/AuthForm.jsx'
 
 function Login() {
   return (
-    <AuthPage
+    <AuthForm
+      mode="login"
       title="Welcome back"
       description="Sign in to continue to your FlowForge workspace."
       alternateLabel="New to FlowForge?"
