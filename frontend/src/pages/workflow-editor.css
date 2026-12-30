@@ -146,6 +146,155 @@
   line-height: 1.5;
 }
 
+.workflow-schedule {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid #e4e7ee;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.workflow-schedule-heading,
+.workflow-schedule-time {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.workflow-schedule-heading h2 {
+  margin: 0;
+  color: #293242;
+  font-size: 13px;
+}
+
+.workflow-schedule-heading p,
+.workflow-schedule-help {
+  margin: 5px 0 0;
+  color: #858e9d;
+  font-size: 10px;
+}
+
+.workflow-schedule-heading > span {
+  padding: 5px 9px;
+  border-radius: 999px;
+  color: #687384;
+  background: #eff1f5;
+  font-size: 9px;
+}
+
+.workflow-schedule-heading > .workflow-schedule-enabled {
+  color: #18764f;
+  background: #e6f6ee;
+}
+
+.workflow-schedule-form {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px 14px;
+}
+
+.workflow-schedule-form .workflow-editor-field {
+  margin: 0;
+}
+
+.workflow-schedule-toggle {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #566071;
+  font-size: 10px;
+}
+
+.workflow-schedule-weekdays {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: span 2;
+  gap: 7px 12px;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid #e1e5ec;
+  border-radius: 6px;
+  color: #566071;
+  font-size: 10px;
+}
+
+.workflow-schedule-weekdays legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+
+.workflow-schedule-weekdays label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.workflow-schedule-time {
+  grid-column: span 2;
+}
+
+.workflow-schedule-time .workflow-editor-field {
+  flex: 1;
+}
+
+.workflow-schedule-help {
+  grid-column: span 2;
+  align-self: center;
+}
+
+.workflow-schedule-next {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 9px 10px;
+  border-radius: 6px;
+  background: #fafbfe;
+  color: #687384;
+  font-size: 10px;
+}
+
+.workflow-schedule-next strong {
+  color: #343d4c;
+  font-weight: 600;
+}
+
+.workflow-schedule-save {
+  min-height: 34px;
+  justify-self: end;
+  grid-column: 1 / -1;
+  padding: 0 12px;
+  border: 1px solid #6255df;
+  border-radius: 6px;
+  color: #fff;
+  background: #6255df;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.workflow-schedule-save:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.workflow-schedule-error,
+.workflow-schedule-success {
+  margin: 0;
+  color: #a74145;
+  font-size: 10px;
+}
+
+.workflow-schedule-success {
+  color: #237b55;
+}
+
 .workflow-editor-layout {
   min-width: 0;
   min-height: 620px;
@@ -489,6 +638,10 @@
 }
 
 @media (max-width: 900px) {
+  .workflow-schedule-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .workflow-editor-layout {
     grid-template-columns: minmax(0, 1fr) 245px;
   }
@@ -514,6 +667,27 @@
 }
 
 @media (max-width: 640px) {
+  .workflow-schedule-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workflow-schedule-weekdays,
+  .workflow-schedule-time,
+  .workflow-schedule-help,
+  .workflow-schedule-next,
+  .workflow-schedule-save {
+    grid-column: 1;
+  }
+
+  .workflow-schedule-time,
+  .workflow-schedule-heading {
+    align-items: flex-start;
+  }
+
+  .workflow-schedule-next {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .workflow-editor-header {
     align-items: flex-start;
     flex-direction: column;

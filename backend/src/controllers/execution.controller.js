@@ -1,7 +1,6 @@
 import {
   cancelExecution,
   createQueuedExecution,
-  dispatchQueuedExecution,
   getExecution,
   listExecutions,
 } from '../services/execution.service.js'
@@ -14,24 +13,6 @@ export async function execute(request, response, next) {
       request.body?.input,
       request.headers['idempotency-key'],
     )
-    const dispatch = await dispatchQueuedExecution(result, {
-      userId: request.user.id,
-      workflowId: request.params.id,
-    })
-    if (!dispatch.queued) {
-      response.status(503).json({
-        success: false,
-        error: {
-          message: 'Execution could not be queued.',
-          statusCode: 503,
-        },
-        data: {
-          execution: dispatch.execution,
-          reused: false,
-        },
-      })
-      return
-    }
     response.status(202).json({
       success: true,
       data: result,

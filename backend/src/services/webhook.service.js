@@ -85,7 +85,7 @@ function serializeWebhookConfiguration(workflow, request) {
   }
 }
 
-export async function receiveWebhook(webhookId, payload) {
+export async function receiveWebhook(webhookId, payload, idempotencyKey) {
   if (!/^[a-f0-9]{64}$/.test(webhookId)) {
     throw createHttpError(404, 'Webhook not found.')
   }
@@ -108,6 +108,11 @@ export async function receiveWebhook(webhookId, payload) {
   }
   validateWebhookNode(workflow)
 
-  const queued = await createQueuedExecution(workflow.userId, workflow.id, payload)
+  const queued = await createQueuedExecution(
+    workflow.userId,
+    workflow.id,
+    payload,
+    idempotencyKey,
+  )
   return { ...queued, executionUserId: workflow.userId }
 }

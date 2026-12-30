@@ -4,6 +4,7 @@ import { useEdgesState, useNodesState } from '@xyflow/react'
 import NodeConfigPanel from '../components/workflow-editor/NodeConfigPanel.jsx'
 import NodeToolbar from '../components/workflow-editor/NodeToolbar.jsx'
 import WorkflowCanvas from '../components/workflow-editor/WorkflowCanvas.jsx'
+import WorkflowSchedulePanel from '../components/workflow-editor/WorkflowSchedulePanel.jsx'
 import {
   actionConfigurationDefaults,
   actionTypes,
@@ -461,8 +462,10 @@ function WorkflowEditor() {
       )}
 
       <div className="workflow-editor-notice">
-        Configuration is persisted to FlowForge. Integrations are not connected and workflows do not run yet.
+        Workflows execute through the background worker. Enable server-side scheduling below or use manual and webhook triggers.
       </div>
+
+      <WorkflowSchedulePanel workflowId={workflowId} />
 
       <div className="workflow-editor-layout">
         <NodeToolbar hasTrigger={hasTrigger} onAdd={addNode} />

@@ -4,8 +4,6 @@ import {
   getWebhookConfiguration,
   receiveWebhook,
 } from '../services/webhook.service.js'
-import { dispatchQueuedExecution } from '../services/execution.service.js'
-import { createHttpError } from '../utils/httpError.js'
 
 export async function getWebhook(request, response, next) {
   try {
@@ -55,14 +53,11 @@ export async function disable(request, response, next) {
 
 export async function receive(request, response, next) {
   try {
-    const result = await receiveWebhook(request.params.webhookId, request.body)
-    const dispatch = await dispatchQueuedExecution(result, {
-      userId: result.executionUserId,
-      workflowId: result.execution.workflowId,
-    })
-    if (!dispatch.queued) {
-      return next(createHttpError(503, 'Execution could not be queued.'))
-    }
+    const result = await receiveWebhook(
+      request.params.webhookId,
+      request.body,
+      request.headers['idempotency-key'],
+    )
     response.status(202).json({
       success: true,
       data: {

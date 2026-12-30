@@ -9,6 +9,10 @@ import {
 let queue
 let queueConnection
 
+export function executionJobId(executionId) {
+  return `execution-${executionId}`
+}
+
 export function getExecutionQueue() {
   if (!queue) {
     queueConnection = createRedisConnection({
@@ -51,6 +55,18 @@ export async function enqueueExecution(job, queueOverride) {
     await waitForRedisReady(queueConnection, 2500)
   }
   return targetQueue.add('execute-workflow', job, {
-    jobId: `execution-${job.executionId}`,
+    jobId: executionJobId(job.executionId),
   })
+}
+
+/**
+ * Inspect whether a deterministic BullMQ job currently exists in Redis.
+ * Throws if Redis is unreachable so callers do not confuse outage with a lost job.
+ */
+export async function getQueuedExecutionJob(executionId, queueOverride) {
+  const targetQueue = queueOverride || getExecutionQueue()
+  if (!queueOverride) {
+    await waitForRedisReady(queueConnection, 2000)
+  }
+  return targetQueue.getJob(executionJobId(executionId))
 }

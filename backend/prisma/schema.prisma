@@ -40,6 +40,7 @@ model Workflow {
   nodes         WorkflowNode[]
   edges         WorkflowEdge[]
   executions    Execution[]
+  schedule      WorkflowSchedule?
 
   @@index([userId])
   @@index([status])
@@ -99,6 +100,8 @@ model Execution {
   logs         ExecutionLog[]
   nodes        ExecutionNode[]
   idempotencies ExecutionIdempotency[]
+  outboxEvents OutboxEvent[]
+  scheduleOccurrence WorkflowScheduleOccurrence?
 
   @@index([workflowId])
   @@index([status])
@@ -153,4 +156,63 @@ model ExecutionIdempotency {
   @@unique([userId, workflowId, key])
   @@index([expiresAt])
   @@map("execution_idempotency")
+}
+
+model OutboxEvent {
+  id             String    @id @default(cuid())
+  eventType      String
+  executionId    String
+  payload        Json
+  status         String    @default("PENDING")
+  attempts       Int       @default(0)
+  lastError      String?   @db.Text
+  claimedBy      String?
+  claimedAt      DateTime?
+  claimExpiresAt DateTime?
+  availableAt    DateTime  @default(now())
+  processedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  execution      Execution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@unique([executionId, eventType])
+  @@index([status, availableAt])
+  @@index([status, claimExpiresAt])
+  @@index([executionId])
+  @@index([createdAt])
+  @@map("outbox_events")
+}
+
+model WorkflowSchedule {
+  id             String   @id @default(cuid())
+  workflowId     String   @unique
+  scheduleType   String   @db.VarChar(32)
+  cronExpression String?  @db.VarChar(191)
+  configuration  Json     @default("{}")
+  timezone       String   @default("UTC") @db.VarChar(64)
+  enabled        Boolean  @default(false)
+  revision       Int      @default(1)
+  nextRunAt      DateTime?
+  lastRunAt      DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  workflow       Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  occurrences    WorkflowScheduleOccurrence[]
+
+  @@index([enabled, nextRunAt])
+  @@map("workflow_schedules")
+}
+
+model WorkflowScheduleOccurrence {
+  id           String           @id @default(cuid())
+  scheduleId   String
+  scheduledFor DateTime
+  executionId  String           @unique
+  createdAt    DateTime         @default(now())
+  schedule     WorkflowSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  execution    Execution        @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@unique([scheduleId, scheduledFor])
+  @@index([createdAt])
+  @@map("workflow_schedule_occurrences")
 }

@@ -10,7 +10,10 @@ import {
   unregisterExecutionController,
   cancelActiveExecution,
 } from '../execution/executionController.js'
-import { enqueueExecution } from '../queue/executionQueue.js'
+import {
+  OutboxEventStatus,
+  OutboxEventType,
+} from '../queue/outboxConstants.js'
 import {
   publishExecutionCancellation,
   subscribeExecutionCancellation,
@@ -600,6 +603,19 @@ export async function cancelExecution(userId, executionId, options = {}) {
         error: cancelError,
       },
     })
+    await tx.outboxEvent.updateMany({
+      where: {
+        executionId: execution.id,
+        status: { in: [OutboxEventStatus.PENDING, OutboxEventStatus.CLAIMED] },
+      },
+      data: {
+        status: OutboxEventStatus.CANCELLED,
+        processedAt: completedAt,
+        claimedBy: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+      },
+    })
     await tx.executionLog.create({
       data: {
         executionId: execution.id,
@@ -632,6 +648,7 @@ export async function createQueuedExecution(
   workflowId,
   input = {},
   idempotencyKey,
+  dependencies = {},
 ) {
   if ((input !== null && typeof input !== 'object') || Array.isArray(input)) {
     throw createHttpError(400, 'Trigger input must be a JSON object.')
@@ -681,28 +698,23 @@ export async function createQueuedExecution(
   let execution
   try {
     execution = await prisma.$transaction(async (tx) => {
-      const created = await tx.execution.create({
-        data: {
-          workflowId,
-          status: ExecutionStatus.PENDING,
-          input: executionInput,
-        },
+      const created = await createExecutionWithOutbox(tx, {
+        workflowId,
+        userId,
+        input: executionInput,
+        idempotencyKey: normalizedKey,
       })
-      if (normalizedKey) {
-        await tx.executionIdempotency.create({
-          data: {
-            userId,
-            workflowId,
-            key: normalizedKey,
-            executionId: created.id,
-            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-          },
-        })
+      if (typeof dependencies.afterOutboxTransactionSteps === 'function') {
+        await dependencies.afterOutboxTransactionSteps(tx, created)
       }
       return created
     })
   } catch (error) {
-    if (error?.code === 'P2002' && normalizedKey) {
+    if (
+      error?.code === 'P2002' &&
+      normalizedKey &&
+      String(error.meta?.target || '').includes('userId_workflowId_key')
+    ) {
       const existing = await prisma.executionIdempotency.findUnique({
         where: {
           userId_workflowId_key: {
@@ -726,9 +738,53 @@ export async function createQueuedExecution(
   return { execution: serializeExecution(execution, true), reused: false }
 }
 
+export async function createExecutionWithOutbox(
+  tx,
+  {
+    workflowId,
+    userId,
+    input = {},
+    availableAt = new Date(),
+    idempotencyKey,
+  },
+) {
+  const execution = await tx.execution.create({
+    data: {
+      workflowId,
+      status: ExecutionStatus.PENDING,
+      input,
+    },
+  })
+  await tx.outboxEvent.create({
+    data: {
+      eventType: OutboxEventType.EXECUTION_CREATED,
+      executionId: execution.id,
+      payload: {
+        executionId: execution.id,
+        workflowId,
+        userId,
+      },
+      status: OutboxEventStatus.PENDING,
+      availableAt,
+    },
+  })
+  if (idempotencyKey) {
+    await tx.executionIdempotency.create({
+      data: {
+        userId,
+        workflowId,
+        key: idempotencyKey,
+        executionId: execution.id,
+        expiresAt: new Date(availableAt.getTime() + 24 * 60 * 60 * 1000),
+      },
+    })
+  }
+  return execution
+}
+
 /**
  * Atomically mark an active execution (and its active nodes) as FAILED.
- * Shared across queue enqueue failures, stalled worker recovery, and worker failure handlers.
+ * Shared across outbox retry exhaustion, stalled worker recovery, and worker failure handlers.
  */
 export async function failExecutionFromQueue(
   executionId,
@@ -790,61 +846,6 @@ export async function failExecutionFromQueue(
     where: { id: executionId },
   })
   return execution ? serializeExecution(execution, true) : null
-}
-
-/**
- * Enqueue a newly created execution record onto BullMQ. If enqueueing fails,
- * mark the execution FAILED and clean up its idempotency lock so retries succeed.
- */
-export async function dispatchQueuedExecution(
-  queuedResult,
-  { userId, workflowId },
-  dependencies = {},
-) {
-  const bypassQueue =
-    !dependencies.enqueueExecution &&
-    !dependencies.queueOverride &&
-    env.nodeEnvironment === 'test'
-
-  if (bypassQueue || queuedResult.reused) {
-    return {
-      queued: true,
-      execution: queuedResult.execution,
-      reused: Boolean(queuedResult.reused),
-    }
-  }
-
-  const enqueue = dependencies.enqueueExecution || enqueueExecution
-  try {
-    await enqueue(
-      {
-        executionId: queuedResult.execution.id,
-        workflowId,
-        userId,
-      },
-      dependencies.queueOverride,
-    )
-    return {
-      queued: true,
-      execution: queuedResult.execution,
-      reused: false,
-    }
-  } catch {
-    const failedExecution = await failExecutionFromQueue(
-      queuedResult.execution.id,
-      {
-        allowedStatuses: [ExecutionStatus.PENDING],
-        message: 'Execution could not be queued.',
-        metadata: { status: ExecutionStatus.FAILED, reason: 'queue_unavailable' },
-        deleteIdempotency: true,
-      },
-    )
-    return {
-      queued: false,
-      execution: failedExecution || queuedResult.execution,
-      reused: false,
-    }
-  }
 }
 
 export async function executeExistingExecution(
