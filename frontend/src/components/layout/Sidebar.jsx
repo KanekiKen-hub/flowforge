@@ -5,6 +5,7 @@ const navigation = [
   { label: 'Workflows', to: '/workflows', marker: 'W' },
   { label: 'Create workflow', to: '/workflows/new', marker: '+' },
   { label: 'Execution history', to: '/executions', marker: 'E' },
+  { label: 'Credentials', to: '/credentials', marker: 'C' },
   { label: 'Settings', to: '/settings', marker: 'S' },
 ]
 

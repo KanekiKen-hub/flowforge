@@ -343,6 +343,29 @@ The existing frontend is in place, along with a foundational Express API scaffol
 
 The backend reads `PORT` from the environment and defaults to `5000`; see `backend/.env.example` for the local setting.
 
+### Credential management
+
+Authenticated users can manage saved credentials at `/credentials`. Secrets are encrypted by the backend with AES-256-GCM and are never returned by the credential API. Configure a separate, stable 32-byte encryption key as canonical base64 in `backend/.env` or the deployment secret manager:
+
+```sh
+node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64') + '\n')"
+```
+
+Copy the command's output directly into `CREDENTIAL_ENCRYPTION_KEY`; do not commit it, put it in frontend configuration, or share it in logs. The key must be available to the API and worker processes. Back it up securely: losing it makes saved credentials undecryptable. Key rotation requires a controlled re-encryption procedure and is not currently automated.
+
+Credential API (all endpoints require the existing JWT bearer authentication):
+
+- `GET /api/credentials/providers` — provider registry metadata.
+- `POST /api/credentials` — create with `name`, `provider`, and `secret`.
+- `GET /api/credentials` — list safe metadata.
+- `GET /api/credentials/:id` — get safe metadata.
+- `PUT /api/credentials/:id` — update metadata and optionally replace `secret`.
+- `DELETE /api/credentials/:id` — delete an owned credential.
+
+Credential responses contain only `id`, `name`, `provider`, `createdAt`, and `updatedAt`. Initially registered providers are Custom API, Bearer Token, Basic Auth, and API Key. HTTP Request nodes store only the credential ID, auth method, and (for API keys) the non-secret header or query-parameter name. The worker resolves an owner-scoped credential immediately before the HTTP request; decrypted material is not placed in BullMQ payloads and is redacted from HTTP response data and errors. Existing HTTP steps without a saved credential remain supported.
+
+The initial integration registry does not implement OAuth. Credentials are static secrets; provider-specific OAuth consent, token refresh, and revocation need a later feature. Do not use this foundation as a substitute for provider scopes, secret rotation procedures, or an external secret-management policy.
+
 ---
 
 ## Contributors

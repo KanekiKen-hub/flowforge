@@ -136,7 +136,78 @@ function resolveKeyValueEntries(value) {
   throw createHttpError(400, 'Headers and query parameters must be key-value objects.')
 }
 
-export function buildRequestOptions(config, context) {
+const PROTECTED_CREDENTIAL_HEADERS = new Set([
+  'authorization',
+  'connection',
+  'content-length',
+  'cookie',
+  'host',
+  'keep-alive',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+])
+
+function hasHeader(headers, name) {
+  return Object.keys(headers).some((key) => key.toLowerCase() === name)
+}
+
+function applyCredential(options, credential) {
+  if (!credential) return []
+  if (typeof credential.value !== 'string' ||
+    !Array.isArray(credential.sensitiveValues)) {
+    throw createHttpError(422, 'HTTP Request credential is invalid.')
+  }
+
+  const sensitiveValues = credential.sensitiveValues.filter(
+    (value) => typeof value === 'string' && value.length > 0,
+  )
+  if (credential.type === 'bearer') {
+    if (hasHeader(options.headers, 'authorization')) {
+      throw createHttpError(400, 'Remove the Authorization header before selecting a credential.')
+    }
+    options.headers.Authorization = `Bearer ${credential.value}`
+  } else if (credential.type === 'basic') {
+    if (typeof credential.username !== 'string' ||
+      typeof credential.password !== 'string' ||
+      hasHeader(options.headers, 'authorization')) {
+      throw createHttpError(400, 'HTTP Request Basic Auth configuration is invalid.')
+    }
+    options.headers.Authorization =
+      `Basic ${Buffer.from(`${credential.username}:${credential.password}`).toString('base64')}`
+  } else if (credential.type === 'api-key-header') {
+    const headerName = credential.headerName
+    if (typeof headerName !== 'string' ||
+      !/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/.test(headerName)) {
+      throw createHttpError(400, 'API key header name is invalid.')
+    }
+    const normalizedName = headerName.toLowerCase()
+    if (PROTECTED_CREDENTIAL_HEADERS.has(normalizedName) ||
+      normalizedName.startsWith('proxy-') ||
+      normalizedName.startsWith('sec-') ||
+      hasHeader(options.headers, normalizedName)) {
+      throw createHttpError(400, 'API key header conflicts with a protected or configured header.')
+    }
+    options.headers[headerName] = credential.value
+  } else if (credential.type === 'api-key-query') {
+    const queryParamName = credential.queryParamName
+    if (typeof queryParamName !== 'string' ||
+      !queryParamName.trim() ||
+      queryParamName.length > 128 ||
+      /[\r\n\u0000]/.test(queryParamName) ||
+      options.url.searchParams.has(queryParamName)) {
+      throw createHttpError(400, 'API key query parameter conflicts with configured parameters.')
+    }
+    options.url.searchParams.append(queryParamName, credential.value)
+  } else {
+    throw createHttpError(422, 'HTTP Request authentication method is unsupported.')
+  }
+  return sensitiveValues
+}
+
+export function buildRequestOptions(config, context, credential) {
   const method =
     typeof config.method === 'string'
       ? config.method.trim().toUpperCase()
@@ -197,7 +268,9 @@ export function buildRequestOptions(config, context) {
     }
   }
 
-  return { method, url, headers, body, timeout }
+  const options = { method, url, headers, body, timeout }
+  options.sensitiveValues = applyCredential(options, credential)
+  return options
 }
 
 function requestOnce(options, pinnedAddress, redirectCount = 0) {
@@ -258,27 +331,69 @@ function requestOnce(options, pinnedAddress, redirectCount = 0) {
   })
 }
 
-async function parseResponse(response) {
+function redactString(value, sensitiveValues) {
+  let redacted = value
+  for (const secret of sensitiveValues) {
+    for (const candidate of [
+      secret,
+      encodeURIComponent(secret),
+      Buffer.from(secret, 'utf8').toString('base64'),
+    ]) {
+      if (candidate) redacted = redacted.split(candidate).join('[REDACTED]')
+    }
+  }
+  return redacted
+}
+
+function redactValue(value, sensitiveValues) {
+  if (typeof value === 'string') return redactString(value, sensitiveValues)
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValue(item, sensitiveValues))
+  }
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        redactString(key, sensitiveValues),
+        redactValue(item, sensitiveValues),
+      ]),
+    )
+  }
+  return value
+}
+
+async function parseResponse(response, sensitiveValues) {
   if (response.body.length === 0) {
-    return { status: response.status, statusText: response.statusText,
-      headers: response.headers, body: null }
+    return redactValue({
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+      body: null,
+    }, sensitiveValues)
   }
   const contentType = response.headers['content-type'] || ''
   const text = response.body.toString('utf8')
   if (contentType.includes('json')) {
     try {
-      return { status: response.status, statusText: response.statusText,
-        headers: response.headers, body: JSON.parse(text) }
+      return redactValue({
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+        body: JSON.parse(text),
+      }, sensitiveValues)
     } catch {
       throw createHttpError(502, 'HTTP response contained malformed JSON.')
     }
   }
-  return { status: response.status, statusText: response.statusText,
-    headers: response.headers, body: text }
+  return redactValue({
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+    body: text,
+  }, sensitiveValues)
 }
 
 export async function executeHttpRequest(config, context = {}, dependencies = {}) {
-  const options = buildRequestOptions(config, context)
+  const options = buildRequestOptions(config, context, dependencies.credential)
   let currentUrl = options.url
   let redirectCount = 0
   const resolveHost =
@@ -359,6 +474,13 @@ export async function executeHttpRequest(config, context = {}, dependencies = {}
             throw createHttpError(502, 'HTTP Request exceeded redirect limit.')
           }
           currentUrl = new URL(location, currentUrl)
+          if (options.sensitiveValues.length > 0 &&
+            currentUrl.origin !== options.url.origin) {
+            throw createHttpError(
+              502,
+              'HTTP Request credential redirects must remain on the same origin.',
+            )
+          }
           continue
         }
 
@@ -367,7 +489,7 @@ export async function executeHttpRequest(config, context = {}, dependencies = {}
           throw createHttpError(413, 'HTTP response exceeded the size limit.')
         }
 
-        const parsed = await parseResponse(response)
+        const parsed = await parseResponse(response, options.sensitiveValues)
         attempts.push({
           attempt,
           status: parsed.status,
@@ -393,11 +515,14 @@ export async function executeHttpRequest(config, context = {}, dependencies = {}
 
         throw createHttpError(
           502,
-          `HTTP Request returned ${parsed.status}${parsed.statusText ? ` ${parsed.statusText}` : ''}.`,
+          `HTTP Request returned ${parsed.status}${parsed.statusText ? ` ${redactString(parsed.statusText, options.sensitiveValues)}` : ''}.`,
         )
       }
     } catch (error) {
       if (error?.statusCode === 499) throw error
+      if (options.sensitiveValues.length > 0 && error instanceof Error) {
+        error.message = redactString(error.message, options.sensitiveValues)
+      }
       if (attempt >= retryConfig.maxAttempts) throw error
       if (error?.statusCode === 400 ||
         error?.statusCode === 413 ||

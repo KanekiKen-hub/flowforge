@@ -6,6 +6,7 @@ const pageTitles = {
   '/workflows': 'Workflows',
   '/workflows/new': 'Create workflow',
   '/executions': 'Execution history',
+  '/credentials': 'Credentials',
   '/settings': 'Settings',
 }
 

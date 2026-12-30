@@ -13,9 +13,9 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
-    "test": "node --test",
-    "test:integration": "node --test test/redis-bullmq.integration.test.js",
-    "test:scheduler:integration": "node --test test/schedule.integration.test.js"
+    "test": "node --import ./test/testEnvironment.js --test",
+    "test:integration": "node --import ./test/testEnvironment.js --test test/redis-bullmq.integration.test.js test/credential.integration.test.js",
+    "test:scheduler:integration": "node --import ./test/testEnvironment.js --test test/schedule.integration.test.js"
   },
   "dependencies": {
     "@prisma/client": "^6.19.1",

@@ -6,6 +6,7 @@ import {
   triggerTypes,
 } from '../../data/workflowBuilderData.js'
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { apiRequest } from '../../api/client.js'
 
 function NodeConfigPanel({ node, workflowId, onChange, onDelete }) {
@@ -13,6 +14,10 @@ function NodeConfigPanel({ node, workflowId, onChange, onDelete }) {
   const [webhookLoading, setWebhookLoading] = useState(false)
   const [webhookError, setWebhookError] = useState('')
   const [copied, setCopied] = useState(false)
+  const [credentials, setCredentials] = useState([])
+  const [credentialProviders, setCredentialProviders] = useState([])
+  const [credentialsLoading, setCredentialsLoading] = useState(false)
+  const [credentialsError, setCredentialsError] = useState('')
 
   useEffect(() => {
     if (node?.type !== 'trigger' ||
@@ -40,6 +45,34 @@ function NodeConfigPanel({ node, workflowId, onChange, onDelete }) {
       active = false
     }
   }, [node?.type, node?.data?.triggerType, workflowId])
+
+  useEffect(() => {
+    if (node?.type !== 'action' || node?.data?.actionType !== 'http-request') return
+    let active = true
+    async function loadCredentials() {
+      setCredentialsLoading(true)
+      setCredentialsError('')
+      try {
+        const [credentialPayload, providerPayload] = await Promise.all([
+          apiRequest('/credentials'),
+          apiRequest('/credentials/providers'),
+        ])
+        if (!active) return
+        setCredentials(credentialPayload.data.credentials)
+        setCredentialProviders(providerPayload.data.providers)
+      } catch (error) {
+        if (active) {
+          setCredentialsError(error.message || 'Unable to load saved credentials.')
+        }
+      } finally {
+        if (active) setCredentialsLoading(false)
+      }
+    }
+    loadCredentials()
+    return () => {
+      active = false
+    }
+  }, [node?.type, node?.data?.actionType])
 
   async function toggleWebhook() {
     if (!workflowId) return
@@ -196,7 +229,12 @@ function NodeConfigPanel({ node, workflowId, onChange, onDelete }) {
               ))}
             </select>
           </label>
-          {renderActionConfiguration(node.data, updateConfiguration)}
+          {renderActionConfiguration(node.data, updateConfiguration, {
+            credentials,
+            credentialProviders,
+            credentialsLoading,
+            credentialsError,
+          })}
         </>
       )}
 
@@ -211,7 +249,7 @@ function NodeConfigPanel({ node, workflowId, onChange, onDelete }) {
   )
 }
 
-function renderActionConfiguration(data, updateConfiguration) {
+function renderActionConfiguration(data, updateConfiguration, credentialState) {
   const configuration = data.configuration || {}
   if (data.actionType === 'transform') {
     const operations = Array.isArray(configuration.operations)
@@ -316,12 +354,52 @@ function renderActionConfiguration(data, updateConfiguration) {
     )
   }
   if (data.actionType === 'http-request') {
+    const {
+      credentials,
+      credentialProviders,
+      credentialsLoading,
+      credentialsError,
+    } = credentialState
     const headers = Array.isArray(configuration.headers)
       ? configuration.headers
       : []
     const queryParams = Array.isArray(configuration.queryParams)
       ? configuration.queryParams
       : []
+    const authentication = configuration.authentication || { mode: 'none' }
+    const selectedCredential = credentials.find(
+      (credential) => credential.id === authentication.credentialId,
+    )
+    const selectedProvider = credentialProviders.find(
+      (item) => item.id === selectedCredential?.provider,
+    )
+    const supportedAuthTypes = selectedProvider?.supportedAuthTypes || []
+
+    function updateAuthentication(field, value) {
+      updateConfiguration('authentication', {
+        ...authentication,
+        [field]: value,
+      })
+    }
+
+    function selectCredential(credentialId) {
+      if (!credentialId) {
+        updateConfiguration('authentication', { mode: 'none' })
+        return
+      }
+      const selected = credentials.find((item) => item.id === credentialId)
+      const provider = credentialProviders.find(
+        (item) => item.id === selected?.provider,
+      )
+      const authType = provider?.supportedAuthTypes?.[0]
+      updateConfiguration('authentication', {
+        mode: 'credential',
+        credentialId,
+        authType,
+        headerName: 'X-API-Key',
+        queryParamName: 'api_key',
+      })
+    }
 
     function updateKeyValues(field, index, key, value) {
       const current = field === 'headers' ? headers : queryParams
@@ -382,6 +460,71 @@ function renderActionConfiguration(data, updateConfiguration) {
 
     return (
       <div className="workflow-http-config">
+        <section className="workflow-http-auth" aria-label="Saved credential">
+          <div className="workflow-http-section-title">Authentication</div>
+          <label className="workflow-editor-field">
+            <span>Saved credential</span>
+            <select
+              disabled={credentialsLoading}
+              onChange={(event) => selectCredential(event.target.value)}
+              value={authentication.credentialId || ''}
+            >
+              <option value="">No saved credential</option>
+              {credentials.map((credential) => (
+                <option key={credential.id} value={credential.id}>
+                  {credential.name} ({credential.provider})
+                </option>
+              ))}
+            </select>
+          </label>
+          {credentialsLoading && <p>Loading credentials…</p>}
+          {credentialsError && <p role="alert">{credentialsError}</p>}
+          {!credentialsLoading && credentials.length === 0 && (
+            <p><Link to="/credentials">Create a credential</Link> to use saved authentication.</p>
+          )}
+          {authentication.mode === 'credential' && selectedCredential && (
+            <>
+              <label className="workflow-editor-field">
+                <span>Authentication method</span>
+                <select
+                  onChange={(event) => updateAuthentication('authType', event.target.value)}
+                  value={authentication.authType || ''}
+                >
+                  {supportedAuthTypes.map((authType) => (
+                    <option key={authType} value={authType}>
+                      {({
+                        bearer: 'Bearer token',
+                        basic: 'Basic authentication',
+                        'api-key-header': 'API key in header',
+                        'api-key-query': 'API key in query parameter',
+                      })[authType]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {authentication.authType === 'api-key-header' && (
+                <label className="workflow-editor-field">
+                  <span>API key header name</span>
+                  <input
+                    maxLength={128}
+                    onChange={(event) => updateAuthentication('headerName', event.target.value)}
+                    value={authentication.headerName || 'X-API-Key'}
+                  />
+                </label>
+              )}
+              {authentication.authType === 'api-key-query' && (
+                <label className="workflow-editor-field">
+                  <span>API key query parameter</span>
+                  <input
+                    maxLength={128}
+                    onChange={(event) => updateAuthentication('queryParamName', event.target.value)}
+                    value={authentication.queryParamName || 'api_key'}
+                  />
+                </label>
+              )}
+            </>
+          )}
+        </section>
         <label className="workflow-editor-field">
           <span>HTTP method</span>
           <select

@@ -5,6 +5,7 @@ import { ExecutionStatus } from '../execution/executionStatus.js'
 import { createExecutionLogger } from '../execution/executionLogger.js'
 import { validateTriggerInput } from '../execution/triggerHandler.js'
 import { executeNode } from '../execution/nodeExecutor.js'
+import { resolveCredentialForHttpRequest } from './credential.service.js'
 import {
   registerExecutionController,
   unregisterExecutionController,
@@ -344,6 +345,8 @@ export async function executeWorkflow(
           httpRequestExecutor: {
             signal: controller.signal,
           },
+          resolveCredential: (authentication) =>
+            resolveCredentialForHttpRequest(userId, authentication),
         },
       )
       nodeResults[node.id] = nodeResult.output

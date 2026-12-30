@@ -118,6 +118,197 @@ test('HTTP executor parses JSON, text and empty successful responses', async () 
       redirectCount: 0,
     }),
   })
+
+  test('saved HTTP credentials are applied and redacted from responses', async () => {
+    const cases = [
+      {
+        credential: {
+          type: 'bearer',
+          value: 'bearer-test-secret',
+          sensitiveValues: ['bearer-test-secret', 'Bearer bearer-test-secret'],
+        },
+        expectedHeader: ['authorization', 'Bearer bearer-test-secret'],
+      },
+      {
+        credential: {
+          type: 'basic',
+          value: 'user:password',
+          username: 'user',
+          password: 'password',
+          sensitiveValues: ['user:password', 'user', 'password', 'dXNlcjpwYXNzd29yZA==', 'Basic dXNlcjpwYXNzd29yZA=='],
+        },
+        expectedHeader: ['authorization', 'Basic dXNlcjpwYXNzd29yZA=='],
+      },
+      {
+        credential: {
+          type: 'api-key-header',
+          value: 'header-test-secret',
+          headerName: 'X-Api-Key',
+          sensitiveValues: ['header-test-secret'],
+        },
+        expectedHeader: ['x-api-key', 'header-test-secret'],
+      },
+      {
+        credential: {
+          type: 'api-key-query',
+          value: 'query-test-secret',
+          queryParamName: 'api_key',
+          sensitiveValues: ['query-test-secret'],
+        },
+        expectedQuery: ['api_key', 'query-test-secret'],
+      },
+    ]
+
+    for (const { credential, expectedHeader, expectedQuery } of cases) {
+      let requestOptions
+      const result = await executeHttpRequest({
+        method: 'GET',
+        url: 'https://api.example.com/data',
+      }, {}, {
+        credential,
+        validateResolvedHost: async () => '203.0.113.10',
+        requestOnce: async (options) => {
+          requestOptions = options
+          const echoed = expectedQuery
+            ? options.url.searchParams.get(expectedQuery[0])
+            : options.headers[Object.keys(options.headers).find(
+              (key) => key.toLowerCase() === expectedHeader[0],
+            )]
+          return {
+            status: 200,
+            statusText: '',
+            headers: { 'content-type': 'application/json' },
+            bytes: 0,
+            body: Buffer.from(JSON.stringify({ echoed })),
+          }
+        },
+      })
+
+      if (expectedHeader) {
+        const actualName = Object.keys(requestOptions.headers).find(
+          (key) => key.toLowerCase() === expectedHeader[0],
+        )
+        assert.equal(requestOptions.headers[actualName], expectedHeader[1])
+      }
+      if (expectedQuery) {
+        assert.equal(requestOptions.url.searchParams.get(expectedQuery[0]), expectedQuery[1])
+      }
+      assert.equal(JSON.stringify(result).includes(credential.value), false)
+    }
+  })
+
+  test('saved HTTP credentials reject protected header collisions and cross-origin redirects', async () => {
+    assert.throws(
+      () => buildRequestOptions({
+        method: 'GET',
+        url: 'https://api.example.com/data',
+        headers: [{ key: 'Authorization', value: 'configured' }],
+      }, {}, {
+        type: 'bearer',
+        value: 'saved-token',
+        sensitiveValues: ['saved-token'],
+      }),
+      /Remove the Authorization header/,
+    )
+    await assert.rejects(
+      executeHttpRequest({
+        method: 'GET',
+        url: 'https://api.example.com/data',
+      }, {}, {
+        credential: {
+          type: 'bearer',
+          value: 'redirect-token',
+          sensitiveValues: ['redirect-token'],
+        },
+        validateResolvedHost: async () => '203.0.113.10',
+        requestOnce: async () => ({
+          status: 302,
+          statusText: '',
+          headers: { location: 'https://other.example.com/next' },
+          bytes: 0,
+          body: Buffer.alloc(0),
+        }),
+      }),
+      /same origin/,
+    )
+  })
+
+  test('saved HTTP credentials are redacted from remote error messages', async () => {
+    const secret = 'remote-error-test-secret'
+    await assert.rejects(
+      executeHttpRequest({
+        method: 'GET',
+        url: 'https://api.example.com/data',
+      }, {}, {
+        credential: {
+          type: 'bearer',
+          value: secret,
+          sensitiveValues: [secret, `Bearer ${secret}`],
+        },
+        validateResolvedHost: async () => '203.0.113.10',
+        requestOnce: async () => ({
+          status: 401,
+          statusText: `Rejected ${secret}`,
+          headers: {},
+          bytes: 0,
+          body: Buffer.alloc(0),
+        }),
+      }),
+      (error) => {
+        assert.equal(error.message.includes(secret), false)
+        return true
+      },
+    )
+  })
+
+  test('worker node execution resolves saved credentials from nested editor configuration', async () => {
+    const secret = 'worker-resolution-test-secret'
+    let observedHeader
+    let observedReference
+    const result = await executeNode({
+      type: 'action',
+      config: {
+        actionType: 'http-request',
+        configuration: {
+          method: 'GET',
+          url: 'https://api.example.com/data',
+          authentication: {
+            mode: 'credential',
+            credentialId: 'credential-id',
+            authType: 'api-key-header',
+            headerName: 'X-API-Key',
+          },
+        },
+      },
+    }, {}, {}, {
+      resolveCredential: async (authentication) => {
+        observedReference = authentication.credentialId
+        return {
+          type: 'api-key-header',
+          value: secret,
+          headerName: authentication.headerName,
+          sensitiveValues: [secret],
+        }
+      },
+      httpRequestExecutor: {
+        validateResolvedHost: async () => '203.0.113.10',
+        requestOnce: async (options) => {
+          observedHeader = options.headers['X-API-Key']
+          return {
+            status: 200,
+            statusText: '',
+            headers: { 'content-type': 'application/json' },
+            bytes: 0,
+            body: Buffer.from(JSON.stringify({ received: observedHeader })),
+          }
+        },
+      },
+    })
+
+    assert.equal(observedReference, 'credential-id')
+    assert.equal(observedHeader, secret)
+    assert.equal(JSON.stringify(result).includes(secret), false)
+  })
   assert.deepEqual(json.body, { received: 123 })
   assert.equal(json.status, 200)
 

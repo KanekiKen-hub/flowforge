@@ -7,6 +7,7 @@ import CreateWorkflow from '../pages/CreateWorkflow.jsx'
 import ExecutionHistory from '../pages/ExecutionHistory.jsx'
 import ExecutionDetail from '../pages/ExecutionDetail.jsx'
 import Settings from '../pages/Settings.jsx'
+import Credentials from '../pages/Credentials.jsx'
 import Login from '../pages/Login.jsx'
 import Register from '../pages/Register.jsx'
 import NotFound from '../pages/NotFound.jsx'
@@ -42,6 +43,7 @@ function AppRoutes() {
           <Route path="/executions" element={<ExecutionHistory />} />
           <Route path="/executions/:executionId" element={<ExecutionDetail />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/credentials" element={<Credentials />} />
         </Route>
       </Route>
       <Route path="*" element={<NotFound />} />

@@ -1,4 +1,5 @@
 import dotenv from 'dotenv'
+import { parseCredentialEncryptionKey } from '../credentials/credentialEncryption.js'
 
 dotenv.config()
 
@@ -12,6 +13,8 @@ const publicApiUrl = process.env.PUBLIC_API_URL || null
 const redisUrl = process.env.REDIS_URL || 'redis://127.0.0.1:6379'
 const executionQueueName =
   process.env.EXECUTION_QUEUE_NAME || 'flowforge-executions'
+parseCredentialEncryptionKey(process.env.CREDENTIAL_ENCRYPTION_KEY)
+
 function parsePositiveInt(rawValue, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
   const parsed = Number.parseInt(rawValue ?? '', 10)
   if (!Number.isInteger(parsed) || parsed < min || parsed > max) {

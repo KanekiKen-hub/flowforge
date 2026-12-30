@@ -18,6 +18,7 @@ model User {
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
   workflows    Workflow[]
+  credentials  Credential[]
 
   @@index([createdAt])
   @@map("users")
@@ -215,4 +216,22 @@ model WorkflowScheduleOccurrence {
   @@unique([scheduleId, scheduledFor])
   @@index([createdAt])
   @@map("workflow_schedule_occurrences")
+}
+
+model Credential {
+  id                 String   @id @default(cuid())
+  userId             String
+  name               String   @db.VarChar(191)
+  provider           String   @db.VarChar(64)
+  secretCiphertext   String   @db.LongText
+  secretIv           String   @db.VarChar(24)
+  secretAuthTag      String   @db.VarChar(24)
+  encryptionVersion  Int      @default(1)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, provider])
+  @@map("credentials")
 }
